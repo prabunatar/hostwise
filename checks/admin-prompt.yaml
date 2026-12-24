@@ -1,0 +1,17 @@
+id: admin-prompt
+title: Windows should ask before giving programs admin rights
+severity: high
+why: >
+  User Account Control is the "Do you want to allow this app to make changes?"
+  window. Without it, a harmful program can take full control without asking.
+platforms:
+  windows:
+    probes:
+      - registry:
+          key: HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System
+          value: EnableLUA
+        pass_if: { equals: "1" }
+        if_missing: unknown
+    fix: >
+      Search the Start menu for "Change User Account Control settings", move the
+      slider to the second level from the top or higher, and restart.

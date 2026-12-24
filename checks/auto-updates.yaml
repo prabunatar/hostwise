@@ -1,0 +1,44 @@
+id: auto-updates
+title: Automatic updates should be on
+severity: high
+why: >
+  Updates repair security holes. Once a hole is public, attackers look for
+  computers that have not been repaired yet, so quick updates matter.
+platforms:
+  macos:
+    require: all
+    probes:
+      - fact: macos.security_updates
+        pass_if: { equals: "on" }
+      - fact: macos.system_updates
+        pass_if: { equals: "on" }
+    fix: >
+      Open System Settings > General > Software Update, click the info button
+      next to Automatic Updates, and turn the install options on.
+  windows:
+    probes:
+      # Windows updates itself unless this policy turns that off.
+      - registry:
+          key: HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU
+          value: NoAutoUpdate
+        pass_if: { not_equals: "1" }
+        if_missing: pass
+    fix: >
+      A policy has turned automatic updates off. On a work computer, ask your IT
+      team. Otherwise open the Group Policy editor, go to Computer Configuration
+      > Administrative Templates > Windows Components > Windows Update, and set
+      "Configure Automatic Updates" to Not configured.
+  linux:
+    require: any
+    probes:
+      - file: /etc/apt/apt.conf.d/20auto-upgrades
+        pass_if: { matches: '(?m)^\s*APT::Periodic::Unattended-Upgrade\s+"[1-9][0-9]*"' }
+        if_missing: fail
+      - service: dnf-automatic.timer
+        pass_if: { equals: active }
+      - service: dnf5-automatic.timer
+        pass_if: { equals: active }
+    fix: >
+      On Ubuntu or Debian, install unattended-upgrades and run "sudo
+      dpkg-reconfigure unattended-upgrades". On Fedora, set up dnf-automatic. If
+      you use another updater, Hostwise cannot see it yet, so check it by hand.

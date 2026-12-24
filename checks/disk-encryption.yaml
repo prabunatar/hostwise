@@ -1,0 +1,30 @@
+id: disk-encryption
+title: Disk encryption should be on
+severity: high
+why: >
+  Encryption scrambles everything on your disk. Without it, someone who steals
+  this computer can read your files without knowing your password.
+platforms:
+  macos:
+    probes:
+      - fact: macos.filevault
+        pass_if: { equals: "on" }
+    fix: >
+      Open System Settings > Privacy & Security > FileVault and turn it on.
+      Keep the recovery key somewhere safe that is not this computer.
+  windows:
+    probes:
+      - fact: windows.bitlocker
+        pass_if: { equals: "on" }
+    fix: >
+      Open Settings > Privacy & security > Device encryption and turn it on. On
+      Windows Pro, search for "Manage BitLocker" instead. Save the recovery key
+      somewhere safe that is not this computer.
+  linux:
+    probes:
+      - fact: linux.root_encryption
+        pass_if: { equals: "on" }
+    fix: >
+      Linux disk encryption (LUKS) is normally chosen while installing. Back up
+      your files, reinstall, and select the option to encrypt the disk. For a
+      cloud server, check your provider's disk encryption instead.

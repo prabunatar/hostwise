@@ -1,0 +1,23 @@
+id: ssh-root-login
+title: Remote login as root with a password should be blocked
+severity: high
+why: >
+  Root is the all-powerful account, and every Linux and Mac system has one with
+  the same name. If it accepts passwords over the network, attackers only have
+  to guess the password.
+platforms:
+  macos:
+    probes:
+      - fact: ssh.root_login
+        pass_if: { not_equals: "yes" }
+    fix: >
+      In /etc/ssh/sshd_config, or a file in /etc/ssh/sshd_config.d, change
+      "PermitRootLogin yes" to "PermitRootLogin no".
+  linux:
+    probes:
+      - fact: ssh.root_login
+        pass_if: { not_equals: "yes" }
+    fix: >
+      Make sure you can log in with another account that can use sudo. Then
+      change "PermitRootLogin yes" to "PermitRootLogin no" in
+      /etc/ssh/sshd_config, or a file in /etc/ssh/sshd_config.d, and restart SSH.

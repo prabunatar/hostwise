@@ -1,0 +1,14 @@
+id: system-integrity
+title: System Integrity Protection should be on
+severity: high
+why: >
+  This macOS feature stops programs from changing core system files, even with
+  an admin password. Turning it off makes it easier for malware to hide.
+platforms:
+  macos:
+    probes:
+      - fact: macos.sip
+        pass_if: { equals: "on" }
+    fix: >
+      Restart into Recovery mode, open Terminal from the Utilities menu, run
+      "csrutil enable", and restart.
