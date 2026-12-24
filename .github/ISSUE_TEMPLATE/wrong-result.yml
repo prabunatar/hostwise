@@ -1,0 +1,24 @@
+name: Wrong or confusing result
+description: A check gave the wrong answer, or its explanation was hard to follow
+labels: [bug]
+body:
+  - type: input
+    id: check
+    attributes:
+      label: Which check?
+      placeholder: firewall
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Which system and version?
+      placeholder: Windows 11 25H2
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What did Hostwise say, and what is the real setting?
+    validations:
+      required: true

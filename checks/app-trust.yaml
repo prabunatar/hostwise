@@ -1,0 +1,31 @@
+id: app-trust
+title: Downloaded apps should be checked before they open
+severity: medium
+why: >
+  Your system can warn you when a downloaded app comes from an unknown maker or
+  is known to be harmful. It is a safety net for one wrong click.
+platforms:
+  macos:
+    probes:
+      - fact: macos.gatekeeper
+        pass_if: { equals: "on" }
+    fix: >
+      Open System Settings > Privacy & Security and choose to allow applications
+      from the App Store and known developers.
+  windows:
+    require: all
+    probes:
+      # SmartScreen is on by default, so a missing value means nobody turned it off.
+      - registry:
+          key: HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer
+          value: SmartScreenEnabled
+        pass_if: { not_equals: "Off" }
+        if_missing: pass
+      - registry:
+          key: HKLM\SOFTWARE\Policies\Microsoft\Windows\System
+          value: EnableSmartScreen
+        pass_if: { not_equals: "0" }
+        if_missing: pass
+    fix: >
+      Open Windows Security > App & browser control > Reputation-based protection
+      settings and turn on "Check apps and files".

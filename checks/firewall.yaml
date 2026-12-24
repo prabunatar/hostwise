@@ -1,0 +1,47 @@
+id: firewall
+title: Firewall should be on
+severity: high
+why: >
+  A firewall is a guard at the door. It blocks other devices on the network,
+  such as strangers on cafe Wi-Fi, from connecting to programs on this computer.
+platforms:
+  macos:
+    probes:
+      - fact: macos.firewall
+        pass_if: { equals: "on" }
+    fix: Open System Settings > Network > Firewall and turn it on.
+  windows:
+    require: all
+    probes:
+      - registry:
+          key: HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\PublicProfile
+          value: EnableFirewall
+        pass_if: { equals: "1" }
+        if_missing: unknown
+      - registry:
+          key: HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\StandardProfile
+          value: EnableFirewall
+        pass_if: { equals: "1" }
+        if_missing: unknown
+      - registry:
+          key: HKLM\SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\DomainProfile
+          value: EnableFirewall
+        pass_if: { equals: "1" }
+        if_missing: unknown
+    fix: >
+      Open Windows Security > Firewall & network protection and turn it on for
+      the domain, private and public networks.
+  linux:
+    require: any
+    probes:
+      - file: /etc/ufw/ufw.conf
+        pass_if: { matches: '(?m)^\s*ENABLED=yes\s*$' }
+        if_missing: fail
+      - service: firewalld.service
+        pass_if: { equals: active }
+      - service: nftables.service
+        pass_if: { equals: active }
+    fix: >
+      On Ubuntu or Debian, install ufw. If you connect to this machine over SSH,
+      run "sudo ufw allow OpenSSH" first so you are not locked out. Then run
+      "sudo ufw enable". On Fedora, run "sudo systemctl enable --now firewalld".

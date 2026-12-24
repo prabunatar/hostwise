@@ -1,0 +1,34 @@
+id: remote-login
+title: Remote login should be off
+severity: medium
+why: >
+  Remote login lets someone control this computer over the network. If you do
+  not use it, it is an extra door for attackers to try. On a server you may need
+  it: in that case, leave this check out with --skip remote-login.
+platforms:
+  macos:
+    probes:
+      - fact: macos.remote_login
+        pass_if: { equals: "off" }
+    fix: Open System Settings > General > Sharing and turn off Remote Login.
+  windows:
+    probes:
+      - registry:
+          key: HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server
+          value: fDenyTSConnections
+        pass_if: { equals: "1" }
+        if_missing: unknown
+    fix: Open Settings > System > Remote Desktop and turn it off.
+  linux:
+    require: all
+    probes:
+      - service: ssh.service
+        pass_if: { equals: inactive }
+      - service: sshd.service
+        pass_if: { equals: inactive }
+      - service: ssh.socket
+        pass_if: { equals: inactive }
+    fix: >
+      Only do this if you are sitting at the computer, because it cuts off SSH.
+      On Ubuntu or Debian, run "sudo systemctl disable --now ssh.socket
+      ssh.service". On Fedora, run "sudo systemctl disable --now sshd".

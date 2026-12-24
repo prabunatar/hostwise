@@ -1,0 +1,25 @@
+id: secure-boot
+title: Secure Boot should be on
+severity: medium
+why: >
+  Secure Boot checks that the software starting your computer has a trusted
+  signature. This makes it harder for malware to load before the system does.
+platforms:
+  windows:
+    probes:
+      - registry:
+          key: HKLM\SYSTEM\CurrentControlSet\Control\SecureBoot\State
+          value: UEFISecureBootEnabled
+        pass_if: { equals: "1" }
+        if_missing: unknown
+    fix: >
+      Turn on Secure Boot in the computer's UEFI (BIOS) settings. Save your
+      BitLocker recovery key first, because Windows may ask for it afterwards.
+  linux:
+    probes:
+      - fact: linux.secure_boot
+        pass_if: { equals: "on" }
+    fix: >
+      Turn on Secure Boot in the computer's UEFI (BIOS) settings. First check
+      that your distribution and any extra drivers support it, or the computer
+      may not start properly.
