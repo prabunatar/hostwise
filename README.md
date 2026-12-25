@@ -44,6 +44,7 @@ To make a program you can copy to another computer, run `go build`. That creates
 | `hostwise scan` | Check this computer |
 | `hostwise list` | Show every check |
 | `hostwise explain firewall` | Explain one check and its fix |
+| `hostwise review report.dat` | Double-check warnings in a Lynis report (Linux, prototype) |
 | `hostwise facts` | Show the lookups a check file can use |
 | `hostwise validate my-checks` | Look for mistakes in your own check files |
 
@@ -61,6 +62,24 @@ hostwise scan --skip remote-login --checks ./company-checks
 ```
 
 Exit codes: `0` finished, `1` the `--fail-on` limit was reached, `2` Hostwise could not run properly.
+
+## Second opinion on Lynis (prototype)
+
+Security tools sometimes warn about problems that are not there. `review` reads a
+[Lynis](https://github.com/CISOfy/lynis) report and checks a warning again in a different way:
+
+```bash
+sudo hostwise review /var/log/lynis-report.dat
+```
+
+```text
+LIKELY FALSE ALARM  FIRE-4512
+  Lynis said: iptables module(s) loaded, but no rules active
+  Hostwise:   The firewall blocks unexpected connections. Lynis only counted iptables rules.
+```
+
+It covers **one** warning so far, `FIRE-4512`. When it is not sure, it says `CAN'T TELL`, and you should
+treat the warning as real. See [how it was tested](docs/SECOND-OPINION.md).
 
 ## Learn more
 

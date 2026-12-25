@@ -189,6 +189,10 @@ func (pr Probe) problems(osName string, factOS map[string]string) []string {
 		out = append(out, "pass_if needs exactly one of equals, not_equals or matches")
 	}
 
+	if pr.IfNot != "" && pr.IfNot != Fail && pr.IfNot != Unknown {
+		out = append(out, "if_not must be fail or unknown")
+	}
+
 	switch pr.IfMissing {
 	case Pass, Fail, Unknown:
 	case "":

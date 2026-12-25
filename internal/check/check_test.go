@@ -60,6 +60,8 @@ func TestRunProbe(t *testing.T) {
 		{"missing uses if_missing", Probe{File: "/x", PassIf: on, IfMissing: Fail}, fakeProber{err: ErrMissing}, Fail},
 		{"missing without if_missing", Probe{Fact: "x", PassIf: on}, fakeProber{err: ErrMissing}, Unknown},
 		{"error ignores if_missing", Probe{File: "/x", PassIf: on, IfMissing: Pass}, fakeProber{err: errors.New("denied")}, Unknown},
+		{"if_not softens a fail", Probe{Fact: "x", PassIf: on, IfNot: Unknown}, fakeProber{value: "off"}, Unknown},
+		{"if_not keeps a pass", Probe{Fact: "x", PassIf: on, IfNot: Unknown}, fakeProber{value: "on"}, Pass},
 		{"not applicable", Probe{Fact: "x", PassIf: on}, fakeProber{err: ErrNotApplicable}, NotApplicable},
 		{"not_equals", Probe{Fact: "x", PassIf: Expect{NotEquals: text("yes")}}, fakeProber{value: "no"}, Pass},
 	}
@@ -82,7 +84,7 @@ func TestFileContentsAreNeverShown(t *testing.T) {
 }
 
 func TestCleanRemovesTerminalCodes(t *testing.T) {
-	if got := clean("a\x1b[2Jb\nc\u202e"); strings.ContainsAny(got, "\x1b\n\u202e") {
+	if got := Clean("a\x1b[2Jb\nc\u202e"); strings.ContainsAny(got, "\x1b\n\u202e") {
 		t.Errorf("control characters are still there: %q", got)
 	}
 }
@@ -113,6 +115,7 @@ func TestLoad(t *testing.T) {
 		{"bad severity", "severity: low", "severity: huge", "severity must be"},
 		{"bad pattern", `matches: "yes"`, `matches: "("`, "not a valid pattern"},
 		{"no answer for missing file", "if_missing: fail", "", "if_missing is required"},
+		{"if_not cannot be pass", "if_missing: fail", "if_missing: fail\n        if_not: pass", "if_not must be"},
 		{"relative path", "/etc/example.conf", "example.conf", "full path"},
 		{"path with ..", "/etc/example.conf", "/etc/../x", "full path"},
 		{"unknown fact", "file: /etc/example.conf", "fact: nope", "does not exist"},
