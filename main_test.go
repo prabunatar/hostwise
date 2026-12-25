@@ -88,6 +88,21 @@ func TestExtraChecks(t *testing.T) {
 	}
 }
 
+func TestReviewRefusesOtherComputers(t *testing.T) {
+	report := filepath.Join(t.TempDir(), "lynis-report.dat")
+	data := "lynis_version=3.1.8\nhostname=some-other-computer\nwarning[]=FIRE-4512|x|-|-|\n"
+	if err := os.WriteFile(report, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for osName, want := range map[string]string{"linux": "different computer", "macos": "linux only"} {
+		var out, errOut bytes.Buffer
+		code := run([]string{"review", report}, &out, &errOut, answers{}, osName)
+		if code != exitError || !strings.Contains(errOut.String(), want) {
+			t.Errorf("%s: exit code %d, %s", osName, code, errOut.String())
+		}
+	}
+}
+
 // TestThisComputer runs a real scan, so CI exercises the real lookups on
 // Windows, macOS and Linux. It does not demand a certain result, only that a
 // scan completes and that at least one setting could be read.

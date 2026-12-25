@@ -67,6 +67,22 @@ func (s *System) Fact(name string) (string, error) {
 	return f.read(s)
 }
 
+// FirewallRules returns the Linux firewall rules as JSON. Linux only shows them
+// to an administrator.
+func (s *System) FirewallRules() (string, error) {
+	out, err := s.run("nft", "-j", "list", "ruleset")
+	if err != nil {
+		return "", err
+	}
+	if strings.Contains(out.stderr, "Operation not permitted") {
+		return "", errors.New("only an administrator can read them (try again with sudo)")
+	}
+	if out.exitCode != 0 {
+		return "", errors.New("nft could not list them")
+	}
+	return out.stdout, nil
+}
+
 type phrases map[string]string
 
 // phrase runs a program and translates a known phrase in its output to a word.

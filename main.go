@@ -2,6 +2,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/prabunatar/hostwise/internal/check"
 	"github.com/prabunatar/hostwise/internal/probe"
 	"github.com/prabunatar/hostwise/internal/report"
+	"github.com/prabunatar/hostwise/internal/review"
 )
 
 // version is filled in by the release build.
@@ -35,6 +37,7 @@ Usage:
   hostwise scan [options]     check this computer
   hostwise list               show every check
   hostwise explain <id>       explain one check and how to fix it
+  hostwise review <report>    double-check the warnings in a Lynis report (Linux, early)
   hostwise facts              show the lookups that check files can use
   hostwise validate <folder>  test your own check files for mistakes
   hostwise version            show the version
@@ -61,6 +64,8 @@ func run(args []string, stdout, stderr io.Writer, prober check.Prober, osName st
 		err = list(stdout)
 	case "explain":
 		err = explain(rest, stdout)
+	case "review":
+		err = reviewLynis(rest, stdout, osName)
 	case "facts":
 		facts(stdout)
 	case "validate":
@@ -238,6 +243,42 @@ func explain(args []string, w io.Writer) error {
 		return nil
 	}
 	return fmt.Errorf("there is no check called %q (try: hostwise list)", args[0])
+}
+
+// reviewLynis gives a second opinion on a report made on this same computer.
+func reviewLynis(args []string, w io.Writer, osName string) error {
+	asJSON := len(args) == 2 && args[0] == "--json"
+	if len(args) != 1 && !asJSON {
+		return errors.New("usage: hostwise review [--json] <lynis-report.dat>")
+	}
+	if osName != "linux" {
+		return errors.New("review works on linux only for now")
+	}
+	f, err := os.Open(args[len(args)-1])
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	rep, err := review.ParseLynis(f)
+	if err != nil {
+		return err
+	}
+	// Checking computer B cannot tell us whether a warning about computer A is wrong.
+	name, err := os.Hostname()
+	if err != nil {
+		return err
+	}
+	short := func(s string) string { s, _, _ = strings.Cut(s, "."); return strings.ToLower(s) }
+	if short(rep.Hostname) != short(name) {
+		return errors.New("this report was made on a different computer, so it cannot be double-checked here")
+	}
+	opinions := review.Run(rep, probe.New())
+	if asJSON {
+		enc := json.NewEncoder(w)
+		enc.SetIndent("", "  ")
+		return enc.Encode(opinions)
+	}
+	return review.Text(w, rep.Date, opinions)
 }
 
 func facts(w io.Writer) {

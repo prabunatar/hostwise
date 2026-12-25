@@ -57,6 +57,9 @@ Then `pass_if` describes the safe answer, using one of `equals`, `not_equals` or
 [text pattern](https://github.com/google/re2/wiki/Syntax)). `if_missing` says what it means when the
 file or registry value does not exist: `pass`, `fail` or `unknown`. If you are not sure, use `unknown`.
 
+Add `if_not: unknown` when an unsafe answer is not proof of a problem. For example, Linux has many
+firewalls, so not finding one of them does not prove that there is none.
+
 ## Add a new fact
 
 Check files cannot run commands. That is on purpose: it means a check file from a stranger cannot harm
