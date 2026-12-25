@@ -15,9 +15,24 @@ type fakePC struct {
 	rules string
 	err   error
 	files map[string]string
+	// iptables holds the output of the iptables-save programs.
+	iptables map[string]string
 }
 
 func (f fakePC) FirewallRules() (string, error) { return f.rules, f.err }
+func (f fakePC) IPTablesRules(ipv6, legacy bool) (string, error) {
+	name := "ip"
+	if ipv6 {
+		name = "ip6"
+	}
+	if legacy {
+		name += "-legacy"
+	}
+	if data, ok := f.iptables[name]; ok {
+		return data, nil
+	}
+	return "", errors.New("not found")
+}
 func (f fakePC) File(path string) (string, error) {
 	if data, ok := f.files[path]; ok {
 		return data, nil
@@ -42,46 +57,45 @@ func TestFirewallLab(t *testing.T) {
 		t.Fatal(err)
 	}
 	var scenarios map[string]struct {
-		Truth   map[string]string
-		Ruleset json.RawMessage
+		Truth    map[string]string
+		Ruleset  json.RawMessage
+		IPTables map[string]string
 	}
 	if err := json.Unmarshal(data, &scenarios); err != nil {
 		t.Fatal(err)
 	}
+	// Every other "ok-" scenario must be a false alarm, and every other "trap-"
+	// must be confirmed. For these traps "can't tell" is good enough for now.
 	want := map[string]Verdict{
-		"no-rules":                   Confirmed,
-		"nft-default-drop":           FalseAlarm,
-		"nft-final-reject":           FalseAlarm,
-		"iptables-few-rules":         FalseAlarm,
-		"ok-drop-in-other-chain":     FalseAlarm,
-		"ok-two-tables":              FalseAlarm,
-		"ok-drop-beats-accept":       FalseAlarm,
-		"ok-iptables-conntrack":      CannotTell,
-		"ok-legacy-iptables":         CannotTell,
-		"trap-only-counts":           Confirmed,
-		"trap-accepts-everything":    Confirmed,
-		"trap-accept-in-other-chain": Confirmed,
-		"trap-ipv4-only":             Confirmed,
-		"trap-wrong-direction":       Confirmed,
-		"trap-not-loopback":          Confirmed,
-		"trap-return-to-accept":      Confirmed,
-		"trap-wide-port-range":       CannotTell,
-		"trap-switched-off":          CannotTell,
-		"trap-every-port-but-22":     CannotTell,
-		"trap-any-address":           CannotTell,
-		"trap-new-connections":       CannotTell,
-		"trap-named-set":             CannotTell,
-		"trap-verdict-map":           CannotTell,
+		"no-rules":           Confirmed,
+		"nft-default-drop":   FalseAlarm,
+		"nft-final-reject":   FalseAlarm,
+		"iptables-few-rules": FalseAlarm,
 	}
-	if len(scenarios) != len(want) {
+	for _, name := range strings.Fields(`wide-port-range switched-off every-port-but-22
+		any-address new-connections named-set verdict-map iptables-new-allowed
+		iptables-not-invalid iptables-port-range iptables-multiport-range
+		iptables-not-port iptables-unknown-match iptables-accept-in-chain`) {
+		want["trap-"+name] = CannotTell
+	}
+	for name := range scenarios {
+		if want[name] == "" && strings.HasPrefix(name, "ok-") {
+			want[name] = FalseAlarm
+		} else if want[name] == "" {
+			want[name] = Confirmed
+		}
+	}
+	if len(scenarios) != len(want) || len(scenarios) < 39 {
 		t.Errorf("%d scenarios recorded, %d expected", len(scenarios), len(want))
 	}
 	for name, s := range scenarios {
 		t.Run(name, func(t *testing.T) {
-			pc := fakePC{rules: string(s.Ruleset), files: map[string]string{"/proc/net/if_inet6": ipv6InUse}}
-			if name == "ok-legacy-iptables" {
-				pc.files["/proc/net/ip_tables_names"] = "filter\n"
-				pc.files["/proc/net/ip6_tables_names"] = "filter\n"
+			pc := fakePC{rules: string(s.Ruleset), iptables: s.IPTables,
+				files: map[string]string{"/proc/net/if_inet6": ipv6InUse}}
+			for _, family := range []string{"ip", "ip6"} {
+				if s.IPTables[family+"-legacy"] != "" {
+					pc.files["/proc/net/"+family+"_tables_names"] = "filter\n"
+				}
 			}
 			got := reviewRules(pc)
 			safe := s.Truth["ipv4"] == "blocked" && s.Truth["ipv6"] == "blocked"
@@ -108,6 +122,86 @@ func TestUnreadableRulesAreNeverAFalseAlarm(t *testing.T) {
 		if got := reviewRules(pc).Verdict; got != CannotTell {
 			t.Errorf("%s: got %s", name, got)
 		}
+	}
+}
+
+// TestIPTablesRules puts one rule in front of a policy that would block the
+// stranger, or let them in, and checks what Hostwise concludes.
+func TestIPTablesRules(t *testing.T) {
+	tests := []struct {
+		policy, rules string
+		want          Access
+	}{
+		{"DROP", `-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT`, Blocked},
+		{"DROP", `-A INPUT -p tcp -m tcp --dport 22:23 -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -p tcp -m tcp --dport 0 -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT ! -i lo -j ACCEPT`, Open},
+		{"DROP", `-A INPUT -m comment --comment "-i lo" -j ACCEPT`, Open},
+		{"DROP", `-A INPUT -m comment --comment "say \"-j DROP\"" -j ACCEPT`, Open},
+		{"DROP", `-A INPUT -m limit --limit 3/min -j LOG --log-prefix "-j ACCEPT "`, Blocked},
+		{"DROP", `-A INPUT -m limit --limit 3/min -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -p tcp -m tcp ! --dport 22 -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -p tcp -m multiport --dports 80,443 -j ACCEPT`, Blocked},
+		{"DROP", `-A INPUT -p tcp -m multiport --dports 80,1024:65535 -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -p tcp -m multiport ! --dports 80,443 -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT`, Blocked},
+		{"DROP", `-A INPUT -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -m conntrack ! --ctstate INVALID -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -p icmp -j ACCEPT`, Blocked},
+		{"DROP", `-A INPUT ! -p icmp -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -m mystery --dport 22 -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -j MARK --set-xmark 0x1/0x1`, Unclear},
+		{"DROP", `-A INPUT -j missing-chain`, Unclear},
+		{"DROP", `-A INPUT -i`, Unclear},
+		{"ACCEPT", `-A INPUT -m mystery --thing -j DROP`, Unclear},
+		{"ACCEPT", `-A INPUT -s 10.0.0.0/8 -j DROP`, Unclear},
+		{"ACCEPT", `-A INPUT -p tcp -m tcp --dport 22 -j DROP`, Open},
+		{"ACCEPT", `-A INPUT -j DROP`, Blocked},
+		{"ACCEPT", `-A FORWARD -j DROP`, Open},
+	}
+	for _, tt := range tests {
+		t.Run(tt.policy+" "+tt.rules, func(t *testing.T) {
+			chains, err := parseIPTables("*filter\n:INPUT "+tt.policy+" [0:0]\n:FORWARD ACCEPT [0:0]\n"+tt.rules+"\nCOMMIT\n", "ip", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := (ruleset{chains: chains}).access("ip"); got != tt.want {
+				t.Errorf("got %s, want %s", got, tt.want)
+			}
+		})
+	}
+	for _, bad := range []string{"-A INPUT -j ACCEPT", "*filter\n-A NOPE -j DROP", "*filter\n:INPUT", "*filter\n:INPUT DROP\n-A INPUT --comment \"x", "hello"} {
+		if _, err := parseIPTables(bad, "ip", ""); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+}
+
+// A blocked policy with one hidden rule must stay unclear unless both tools
+// agree about the chain.
+func TestHiddenRules(t *testing.T) {
+	const hidden = `{"nftables":[{"chain":{"family":"ip","table":"filter","name":"INPUT","type":"filter","hook":"input","policy":"drop"}},
+		{"rule":{"family":"ip","table":"filter","chain":"INPUT","expr":[{"xt":{"type":"match","name":"conntrack"}},{"accept":null}]}}]}`
+	const start, reply = "*filter\n:INPUT DROP [0:0]\n", "-A INPUT -m conntrack --ctstate ESTABLISHED -j ACCEPT\n"
+	for name, tt := range map[string]struct {
+		iptables map[string]string
+		want     Verdict
+	}{
+		"explained":          {map[string]string{"ip": start + reply}, FalseAlarm},
+		"tool is missing":    {nil, CannotTell},
+		"different length":   {map[string]string{"ip": start + reply + reply}, CannotTell},
+		"unexpected message": {map[string]string{"ip": "table is incompatible, use 'nft' tool"}, CannotTell},
+	} {
+		if got := reviewRules(fakePC{rules: hidden, iptables: tt.iptables}); got.Verdict != tt.want {
+			t.Errorf("%s: got %s, want %s", name, got.Verdict, tt.want)
+		}
+	}
+}
+
+func TestUnreadableLegacyRules(t *testing.T) {
+	pc := fakePC{rules: `{"nftables":[]}`, files: map[string]string{"/proc/net/ip_tables_names": "filter\n"}}
+	if got := reviewRules(pc).Verdict; got != CannotTell {
+		t.Errorf("got %s", got)
 	}
 }
 
