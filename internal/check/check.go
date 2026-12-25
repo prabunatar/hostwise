@@ -64,6 +64,9 @@ type Probe struct {
 	Registry  *RegistryRef `yaml:"registry"`
 	PassIf    Expect       `yaml:"pass_if"`
 	IfMissing Status       `yaml:"if_missing"`
+	// IfNot is the result when the answer is not the safe one. It is "fail"
+	// unless the check says "unknown", for lookups that cannot see everything.
+	IfNot Status `yaml:"if_not"`
 }
 
 // RegistryRef points at one value in the Windows registry.

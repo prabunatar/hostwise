@@ -34,13 +34,18 @@ platforms:
   linux:
     require: any
     probes:
+      # Linux has many firewalls. Not finding these three does not prove that
+      # there is none, so the answer is then "unknown", not "fail".
       - file: /etc/ufw/ufw.conf
         pass_if: { matches: '(?m)^\s*ENABLED=yes\s*$' }
-        if_missing: fail
+        if_missing: unknown
+        if_not: unknown
       - service: firewalld.service
         pass_if: { equals: active }
+        if_not: unknown
       - service: nftables.service
         pass_if: { equals: active }
+        if_not: unknown
     fix: >
       On Ubuntu or Debian, install ufw. If you connect to this machine over SSH,
       run "sudo ufw allow OpenSSH" first so you are not locked out. Then run

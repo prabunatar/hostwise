@@ -66,29 +66,32 @@ func runProbe(pr Probe, p Prober) (Status, string) {
 	name, value, err := read(pr, p)
 	switch {
 	case errors.Is(err, ErrNotApplicable):
-		return NotApplicable, clean(name + ": " + err.Error())
+		return NotApplicable, Clean(name + ": " + err.Error())
 	case errors.Is(err, ErrMissing) && pr.IfMissing != "":
-		return pr.IfMissing, clean(name + ": " + ErrMissing.Error())
+		return pr.IfMissing, Clean(name + ": " + ErrMissing.Error())
 	case err != nil:
-		return Unknown, clean(name + ": " + err.Error())
+		return Unknown, Clean(name + ": " + err.Error())
 	}
 
 	ok, err := pr.PassIf.met(value)
 	if err != nil {
-		return Unknown, clean(name + ": " + err.Error())
+		return Unknown, Clean(name + ": " + err.Error())
 	}
 	status := Fail
+	if pr.IfNot != "" {
+		status = pr.IfNot
+	}
 	if ok {
 		status = Pass
 	}
 	if pr.File != "" {
 		// Never show what is inside a file: it could hold private data.
 		if ok {
-			return status, clean(name + ": has the expected setting")
+			return status, Clean(name + ": has the expected setting")
 		}
-		return status, clean(name + ": does not have the expected setting")
+		return status, Clean(name + ": does not have the expected setting")
 	}
-	return status, clean(fmt.Sprintf("%s = %s", name, value))
+	return status, Clean(fmt.Sprintf("%s = %s", name, value))
 }
 
 func read(pr Probe, p Prober) (name, value string, err error) {
@@ -125,9 +128,9 @@ func (e Expect) met(value string) (bool, error) {
 	return false, errors.New("the check does not say what is expected")
 }
 
-// clean removes control characters, which could otherwise be used to change
+// Clean removes control characters, which could otherwise be used to change
 // how a terminal displays the report, and shortens very long text.
-func clean(s string) string {
+func Clean(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
 			return ' '
