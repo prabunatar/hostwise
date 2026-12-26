@@ -12,8 +12,8 @@ push the number above five. Lynis then gives no warning, even if strangers can c
 
 ## What Hostwise does differently
 
-It imagines a stranger on the network who tries a port nobody opened on purpose, and follows them
-through the firewall rules. If a rule *might* apply, it keeps both possibilities. It only gives a firm
+It imagines a stranger on the network who connects to this computer on a port nobody opened on purpose,
+and follows them through the firewall rules. If a rule *might* apply, it keeps both possibilities. It only gives a firm
 answer when every possibility ends the same way.
 
 | Verdict | Meaning |
@@ -26,7 +26,8 @@ answer when every possibility ends the same way.
 
 ## The test
 
-`lab/firewall_lab.py` builds 39 small virtual networks, each with a different firewall. It runs the real
+`lab/firewall_lab.py` builds 52 small virtual networks, each with a different firewall. In 13 of
+them the rules are made by ufw or firewalld, the tools many people use. It runs the real
 Lynis in each one, then tries to connect from outside. That connection attempt is the truth. It also
 checks that Hostwise did not change anything.
 
@@ -34,12 +35,23 @@ Results with Lynis 3.1.8 and all of its firewall tests, on Ubuntu 24.04 (26 Dece
 
 | Truth | Scenarios | Lynis warned | Hostwise correct | Can't tell | Wrong |
 |---|---|---|---|---|---|
-| Strangers blocked | 12 | 10 | 12 | 0 | 0 |
-| Strangers get in | 27 | 26 | 13 | 14 | 0 |
+| Strangers blocked | 17 | 13 | 17 | 0 | 0 |
+| Strangers get in | 35 | 31 | 16 | 19 | 0 |
+
+The same results for ufw 0.36.2 and firewalld 2.1.1 only:
+
+| Truth | Scenarios | Lynis warned | Hostwise correct | Can't tell | Wrong |
+|---|---|---|---|---|---|
+| Strangers blocked | 5 | 3 | 5 | 0 | 0 |
+| Strangers get in | 8 | 5 | 3 | 5 | 0 |
+
+Lynis gave a false alarm for all three protected firewalld firewalls, including the standard setup. It
+gave no warning when ufw was set to allow all incoming connections. In some of the open scenarios the
+opening is deliberate, such as trusting one network, so a missing warning is not always a mistake.
 
 The recorded rules are replayed by `go test` on every system, with and without a warning from Lynis.
 
-**The problem Lynis missed** is `trap-many-useless-rules`. We saw the same on a real Ubuntu machine with
+**The clearest problem Lynis missed** is `trap-many-useless-rules`. We saw the same on a real Ubuntu machine with
 Docker, whose own rules seem to push the count up: Lynis showed "OK" for the rules and "ACTIVE" for the
 firewall, although nothing blocked incoming connections. To be fair to Lynis, its screen output does list
 the default action of the chain (`ACCEPT`), and every report includes a general reminder to check it.
@@ -53,7 +65,10 @@ in full. It only combines the two when both list the same number of rules in a c
 ## Limits
 
 - One Lynis test is covered. All other warnings are listed as "not reviewed".
-- We wrote the scenarios ourselves. Firewalls made by ufw, firewalld and Docker have not been tested.
+- We wrote the scenarios ourselves. ufw and firewalld were tested on one version of Ubuntu.
+  Fedora, where firewalld is standard, has not been tested.
+- If anything on the computer redirects connections (a port forward, as Docker uses), firewalld firewalls
+  can get `CAN'T TELL`.
 - Openings that depend on a range of ports, an address or a named list give `CAN'T TELL`.
 - It sees only this computer's firewall, not one in a router or at a cloud provider.
 - It needs `sudo`, because Linux shows firewall rules only to an administrator. It still changes nothing.

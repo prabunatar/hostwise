@@ -159,7 +159,8 @@ func (rs ruleset) judgeIPTables(words []string, c *chain, ipFamily string, depth
 			i = len(words)
 		case "-m":
 			switch value {
-			case "conntrack", "state", "tcp", "udp", "icmp", "icmp6", "comment", "multiport":
+			case "conntrack", "state", "tcp", "udp", "icmp", "icmp6", "comment", "multiport",
+				"addrtype", "limit", "hl", "ttl", "rt":
 				// These only announce the options that follow.
 			default:
 				strange = true
@@ -192,10 +193,14 @@ func (rs ruleset) judgeIPTables(words []string, c *chain, ipFamily string, depth
 			} else {
 				narrow(maybe)
 			}
-		case "-s", "-d", "--sport", "--sports", "--icmp-type", "--icmpv6-type":
+		case "--dst-type":
+			narrow(addressedTo(strings.ToLower(value), negated))
+		case "-s", "-d", "--sport", "--sports", "--icmp-type", "--icmpv6-type", "--src-type",
+			"--limit", "--limit-burst", "--hl-eq", "--ttl-eq", "--rt-type":
 			narrow(maybe)
 		default:
 			strange = true
+			i-- // it may not have a value, so look at the next word again
 		}
 	}
 	if strange {

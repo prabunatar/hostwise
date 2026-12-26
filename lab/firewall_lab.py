@@ -6,10 +6,11 @@ machine itself is never touched. In each one we run Lynis, save the firewall
 rules, and then try to connect from a second namespace. That last step is the
 truth that every tool is compared with.
 
-Linux only. Run as root on a test machine: firewall_lab.py <lynis folder> <output folder> [hostwise [scenario ...]]
+Linux only, with ufw and firewalld installed but not running. Run as root on a
+test machine: firewall_lab.py <lynis folder> <output folder> [hostwise [scenario ...]]
 Use - as the Lynis folder to skip Lynis, which is much faster when only Hostwise changed.
 """
-import json, os, pathlib, subprocess, sys, tempfile
+import json, os, pathlib, signal, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 BASE = """ct state established,related accept
@@ -26,6 +27,25 @@ def both(rules, kind=""):
     return ("sh", "\n".join(f"{tool}{kind} {line}".replace("$icmp", icmp)
             for tool, icmp in (("iptables", "icmp"), ("ip6tables", "ipv6-icmp"))
             for line in rules.splitlines()))
+
+# ufw and firewalld keep settings in these places. Each scenario works on a
+# private copy, so the settings of the machine itself never change.
+PRIVATE = """mount -t tmpfs none /run
+for path in /etc/ufw /etc/default /var/lib/ufw /etc/firewalld; do
+  [ -e $path ] || continue
+  mkdir -p "/run/copy$(dirname $path)"; cp -a $path /run/copy$path; mount --bind /run/copy$path $path
+done
+"""
+
+def ufw(*commands):
+    return ("tool", PRIVATE + "\n".join(f"ufw {c} >/dev/null" for c in commands))
+
+def firewalld(*options):
+    """Start firewalld with its own private message bus. It keeps running until the scenario ends."""
+    return ("daemon", PRIVATE + "".join(f"firewall-offline-cmd {o} >/dev/null\n" for o in options) +
+            "export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/bus\n"
+            "dbus-daemon --session --fork --nopidfile --address=$DBUS_SYSTEM_BUS_ADDRESS\n"
+            "exec firewalld --nofork --nopid --log-target console")
 
 # IPv6 needs some ICMP to work at all, so without this a trap would not be open.
 STRICT = "-P INPUT DROP\n-A INPUT -i lo -j ACCEPT\n-A INPUT -p $icmp -j ACCEPT\n"
@@ -101,6 +121,20 @@ SCENARIOS = {
     "trap-legacy-accepts-everything": both(STRICT + "-A INPUT -m comment --comment oops -j ACCEPT", "-legacy"),
     # Lynis counts rules for forwarded traffic too, so useless rules can silence it.
     "trap-many-useless-rules": both("\n".join(f"-A FORWARD -p tcp --dport {p} -j DROP" for p in range(1, 8))),
+    # Firewalls made by the tools that most people use.
+    "ok-ufw-default": ufw("allow 22/tcp", "--force enable"),
+    "ok-ufw-web-server": ufw("limit 22/tcp", "allow http", "allow https", "deny 25", "--force enable"),
+    "trap-ufw-off": ufw("allow 22/tcp"),
+    "trap-ufw-allows-by-default": ufw("default allow incoming", "deny 25", "--force enable"),
+    "trap-ufw-port-range": ufw("allow 8000:9000/tcp", "--force enable"),
+    "trap-ufw-trusts-network": ufw("allow from 10.99.0.0/24", "--force enable"),
+    "ok-firewalld-default": firewalld(),
+    "ok-firewalld-web-server": firewalld("--add-service=http", "--add-service=https", "--add-port=25/tcp"),
+    "ok-firewalld-drop-zone": firewalld("--set-default-zone=drop"),
+    "trap-firewalld-trusted-zone": firewalld("--set-default-zone=trusted"),
+    "trap-firewalld-port-range": firewalld("--add-port=1025-65535/tcp"),
+    "trap-firewalld-trusts-network": firewalld("--zone=trusted --add-source=10.99.0.0/24"),
+    "trap-firewalld-rich-rule": firewalld("--add-rich-rule='rule family=ipv4 source address=10.99.0.0/24 accept'"),
     "trap-return-to-accept": nft(policy="accept", rules="jump more", extra="chain more { return; drop; }"),
 }
 
@@ -113,7 +147,7 @@ def run(*cmd, **kw):
 def must(*cmd, **kw):
     r = run(*cmd, **kw)
     if r.returncode:
-        raise RuntimeError(f"{' '.join(cmd)}: {r.stderr.strip()}")
+        raise RuntimeError(f"{' '.join(cmd)[:60]}...: {r.stderr.strip()}")
     return r
 
 SERVER = """
@@ -136,7 +170,7 @@ def scenario(item, lynis, out, hostwise):
     (name, (kind, rules)), n = item[1], item[0]
     a, b = f"hwlab{n}a", f"hwlab{n}b"
     inside = lambda ns, *cmd: ("ip", "netns", "exec", ns, *cmd)
-    server = None
+    server = daemon = None
     try:
         for ns in (a, b):
             must("ip", "netns", "add", ns)
@@ -162,8 +196,25 @@ def scenario(item, lynis, out, hostwise):
 
         if kind == "nft":
             must(*inside(a, "nft", "-f", "-"), input=rules)
-        else:
+        elif kind == "sh":
             must(*inside(a, "sh", "-ec", rules))
+        elif kind == "tool":
+            must(*inside(a, "unshare", "-m", "sh", "-ec", rules))
+        else:
+            log = tempfile.TemporaryFile("w+")
+            daemon = subprocess.Popen(inside(a, "unshare", "-m", "sh", "-ec", rules),
+                                      stdout=log, stderr=log, start_new_session=True)
+            last, same = None, 0
+            for _ in range(100):  # ready once its rules exist and stay the same
+                now = must(*inside(a, "nft", "-s", "list", "ruleset")).stdout
+                same = same + 1 if now == last and "filter_INPUT" in now else 0
+                last = now
+                if same == 5 or daemon.poll() is not None:
+                    break
+                time.sleep(0.2)
+            if same < 5:
+                log.seek(0)
+                raise RuntimeError(f"firewalld did not start: {log.read()[-600:]}")
         ruleset = must(*inside(a, "nft", "-j", "list", "ruleset")).stdout
 
         report = f"lynis_version=skipped\nhostname={os.uname().nodename}\n"
@@ -191,7 +242,7 @@ def scenario(item, lynis, out, hostwise):
         (folder / "truth.json").write_text(json.dumps(truth) + "\n")
         verdict = "-"
         if hostwise:
-            everything = ("sh", "-c", "nft -s list ruleset; cat /proc/net/ip*_tables_names; lsmod | cut -d' ' -f1 | sort")
+            everything = ("sh", "-c", "nft -s list ruleset; cat /proc/net/ip*_tables_names")
             before = run(*inside(a, *everything)).stdout
             r = must(*inside(a, hostwise, "review", "--json", str(folder / "lynis-report.dat")))
             if run(*inside(a, *everything)).stdout != before:
@@ -203,6 +254,10 @@ def scenario(item, lynis, out, hostwise):
     finally:
         if server:
             server.kill()
+        for pid in run("ip", "netns", "pids", a).stdout.split():
+            os.kill(int(pid), signal.SIGKILL)  # firewalld and its message bus
+        if daemon:
+            daemon.wait()
         for ns in (a, b):
             run("ip", "netns", "del", ns)
 

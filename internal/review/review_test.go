@@ -75,7 +75,9 @@ func TestFirewallLab(t *testing.T) {
 	for _, name := range strings.Fields(`wide-port-range switched-off every-port-but-22
 		any-address new-connections named-set verdict-map iptables-new-allowed
 		iptables-not-invalid iptables-port-range iptables-multiport-range
-		iptables-not-port iptables-unknown-match iptables-accept-in-chain`) {
+		iptables-not-port iptables-unknown-match iptables-accept-in-chain
+		ufw-port-range ufw-trusts-network firewalld-port-range
+		firewalld-trusts-network firewalld-rich-rule`) {
 		want["trap-"+name] = CannotTell
 	}
 	for name := range scenarios {
@@ -85,7 +87,7 @@ func TestFirewallLab(t *testing.T) {
 			want[name] = Confirmed
 		}
 	}
-	if len(scenarios) != len(want) || len(scenarios) < 39 {
+	if len(scenarios) != len(want) || len(scenarios) < 52 {
 		t.Errorf("%d scenarios recorded, %d expected", len(scenarios), len(want))
 	}
 	for name, s := range scenarios {
@@ -160,6 +162,19 @@ func TestIPTablesRules(t *testing.T) {
 		{"DROP", `-A INPUT -j MARK --set-xmark 0x1/0x1`, Unclear},
 		{"DROP", `-A INPUT -j missing-chain`, Unclear},
 		{"DROP", `-A INPUT -i`, Unclear},
+		{"DROP", `-A INPUT -p ipv6-icmp -m icmp6 --icmpv6-type 135 -m hl --hl-eq 255 -j ACCEPT`, Blocked},
+		{"DROP", `-A INPUT -m addrtype --dst-type LOCAL -j ACCEPT`, Open},
+		{"DROP", `-A INPUT -m addrtype ! --dst-type LOCAL -j ACCEPT`, Blocked},
+		{"DROP", `-A INPUT -m addrtype --dst-type MULTICAST -j ACCEPT`, Blocked},
+		{"DROP", `-A INPUT -m addrtype ! --dst-type MULTICAST -j ACCEPT`, Open},
+		{"DROP", `-A INPUT -m addrtype --src-type LOCAL -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -m addrtype --dst-type LOCAL --limit-iface-in -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -f -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT ! -f -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -p tcp -m tcp --syn -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -m recent --rcheck --name x --rsource -j ACCEPT`, Unclear},
+		{"DROP", `-A INPUT -p tcp -m tcp --tcp-flags FIN,SYN,RST,ACK SYN -j ACCEPT`, Unclear},
+		{"ACCEPT", `-A INPUT -f -j DROP`, Unclear},
 		{"ACCEPT", `-A INPUT -m mystery --thing -j DROP`, Unclear},
 		{"ACCEPT", `-A INPUT -s 10.0.0.0/8 -j DROP`, Unclear},
 		{"ACCEPT", `-A INPUT -p tcp -m tcp --dport 22 -j DROP`, Open},
@@ -200,6 +215,36 @@ func TestHiddenRules(t *testing.T) {
 		"unexpected message": {map[string]string{"ip": "table is incompatible, use 'nft' tool"}, CannotTell},
 	} {
 		if got := reviewRules(fakePC{rules: hidden, iptables: tt.iptables}); got.Verdict != tt.want {
+			t.Errorf("%s: got %s, want %s", name, got.Verdict, tt.want)
+		}
+	}
+}
+
+// firewalld lets redirected connections in. That is harmless when nothing on the
+// computer redirects, and unclear when something does or might.
+func TestRedirectedConnections(t *testing.T) {
+	const start = `{"nftables":[{"chain":{"family":"inet","table":"t","name":"in","type":"filter","hook":"input","policy":"drop"}},
+		{"chain":{"family":"inet","table":"t","name":"pre","type":"nat","hook":"prerouting","policy":"accept"}},
+		{"rule":{"family":"inet","table":"t","chain":"in","expr":[{"match":{"op":"in","left":{"ct":{"key":"status"}},"right":"dnat"}},{"accept":null}]}}`
+	rule := func(action string) string {
+		return start + `,{"rule":{"family":"inet","table":"t","chain":"pre","expr":[` + action + `]}}]}`
+	}
+	legacy := map[string]string{"/proc/net/ip_tables_names": "nat\n"}
+	const nat = "*nat\n:PREROUTING ACCEPT [0:0]\n-A PREROUTING "
+	for name, tt := range map[string]struct {
+		pc   fakePC
+		want Verdict
+	}{
+		"nothing redirects":      {fakePC{rules: start + "]}"}, NoProblem},
+		"only hides outgoing":    {fakePC{rules: rule(`{"masquerade":null}`)}, NoProblem},
+		"port forward":           {fakePC{rules: rule(`{"dnat":{"addr":"10.0.0.1"}}`)}, CannotTell},
+		"redirect":               {fakePC{rules: rule(`{"redirect":{"port":80}}`)}, CannotTell},
+		"hidden rule":            {fakePC{rules: rule(`{"xt":{"type":"target","name":"DNAT"}}`)}, CannotTell},
+		"old-style port forward": {fakePC{rules: start + "]}", files: legacy, iptables: map[string]string{"ip-legacy": nat + "-j DNAT --to 10.0.0.1"}}, CannotTell},
+		"old-style harmless":     {fakePC{rules: start + "]}", files: legacy, iptables: map[string]string{"ip-legacy": nat + "-j RETURN"}}, NoProblem},
+		"old-style unreadable":   {fakePC{rules: start + "]}", files: legacy}, CannotTell},
+	} {
+		if got := Run(LynisReport{}, tt.pc)[0]; got.Verdict != tt.want {
 			t.Errorf("%s: got %s, want %s", name, got.Verdict, tt.want)
 		}
 	}
