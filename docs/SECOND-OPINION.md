@@ -31,7 +31,10 @@ them the rules are made by ufw or firewalld, the tools many people use. It runs 
 Lynis in each one, then tries to connect from outside. That connection attempt is the truth. It also
 checks that Hostwise did not change anything.
 
-Results with Lynis 3.1.8 and all of its firewall tests, on Ubuntu 24.04 (26 December 2026):
+Results with Lynis 3.1.8 and all of its firewall tests, on Ubuntu 24.04 (26 December 2026). The old
+`ip_tables` kernel module was loaded, as it already was when our test machine started. That matters,
+because Lynis skips `FIRE-4512` when it finds no sign of iptables, so "Lynis warned" can differ on other
+computers:
 
 | Truth | Scenarios | Lynis warned | Hostwise correct | Can't tell | Wrong |
 |---|---|---|---|---|---|
@@ -45,9 +48,12 @@ The same results for ufw 0.36.2 and firewalld 2.1.1 only:
 | Strangers blocked | 5 | 3 | 5 | 0 | 0 |
 | Strangers get in | 8 | 5 | 3 | 5 | 0 |
 
-Lynis gave a false alarm for all three protected firewalld firewalls, including the standard setup. It
-gave no warning when ufw was set to allow all incoming connections. In some of the open scenarios the
-opening is deliberate, such as trusting one network, so a missing warning is not always a mistake.
+With `ip_tables` loaded, Lynis gave a false alarm for all three protected firewalld firewalls, including
+the standard setup. We ran the standard setup again without the module: Lynis skipped the check and gave
+no false alarm. The other scenarios were not repeated that way.
+
+Lynis gave no warning when ufw was set to allow all incoming connections. In some of the open scenarios
+the opening is deliberate, such as trusting one network, so a missing warning is not always a mistake.
 
 The recorded rules are replayed by `go test` on every system, with and without a warning from Lynis.
 
