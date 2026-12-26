@@ -30,6 +30,9 @@ type Opinion struct {
 // Computer is what a review may look at. It only ever reads.
 type Computer interface {
 	FirewallRules() (string, error)
+	// IPTablesRules lists rules the iptables way, for IPv4 or IPv6, and for
+	// either modern or old-style ("legacy") rules.
+	IPTablesRules(ipv6, legacy bool) (string, error)
 	File(path string) (string, error)
 }
 
@@ -74,10 +77,19 @@ func reviewFirewall(o *Opinion, pc Computer) {
 	}
 	count := map[Access]int{}
 	for _, f := range families {
+		if rules.hidesDetails(f.family) {
+			// If this fails, the rules simply stay unexplained, which means "unclear".
+			if data, err := pc.IPTablesRules(f.family == "ip6", false); err == nil {
+				if details, err := parseIPTables(data, f.family, ""); err == nil {
+					rules.fillIn(details)
+				}
+			}
+		}
+		legacyRead := !hasLegacyRules(pc, f.legacy) || addLegacyRules(rules, pc, f.family)
 		result := rules.access(f.family)
 		note := ""
-		if result == Open && hasLegacyRules(pc, f.legacy) {
-			result, note = Unclear, " (old-style iptables rules may exist, which Hostwise cannot read yet)"
+		if result == Open && !legacyRead {
+			result, note = Unclear, " (old-style iptables rules exist, but could not be read)"
 		}
 		count[result]++
 		o.Evidence = append(o.Evidence, fmt.Sprintf("%s: unexpected connections are %s%s", f.name, describe(result), note))
@@ -122,6 +134,21 @@ func usesIPv6(pc Computer) bool {
 		}
 	}
 	return false
+}
+
+func addLegacyRules(rules ruleset, pc Computer, family string) bool {
+	data, err := pc.IPTablesRules(family == "ip6", true)
+	if err != nil {
+		return false
+	}
+	chains, err := parseIPTables(data, family, "legacy ")
+	if err != nil {
+		return false
+	}
+	for id, c := range chains {
+		rules.chains[id] = c
+	}
+	return true
 }
 
 func hasLegacyRules(pc Computer, path string) bool {

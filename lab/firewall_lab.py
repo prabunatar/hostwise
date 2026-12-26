@@ -7,6 +7,7 @@ rules, and then try to connect from a second namespace. That last step is the
 truth that every tool is compared with.
 
 Linux only. Run as root on a test machine: firewall_lab.py <lynis folder> <output folder> [hostwise]
+Use - as the Lynis folder to skip Lynis, which is much faster when only Hostwise changed.
 """
 import json, os, pathlib, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +21,14 @@ def nft(family="inet", policy="drop", rules="", extra="", hook="input", flags=""
     return ("nft", f"table {family} t {{\n{flags}\n{extra}\nchain c {{\n"
             f"type filter hook {hook} priority 0; policy {policy};\n{rules}\n}}\n}}\n")
 
+def both(rules, kind=""):
+    """Apply the same iptables rules to IPv4 and IPv6."""
+    return ("sh", "\n".join(f"{tool}{kind} {line}".replace("$icmp", icmp)
+            for tool, icmp in (("iptables", "icmp"), ("ip6tables", "ipv6-icmp"))
+            for line in rules.splitlines()))
+
+# IPv6 needs some ICMP to work at all, so without this a trap would not be open.
+STRICT = "-P INPUT DROP\n-A INPUT -i lo -j ACCEPT\n-A INPUT -p $icmp -j ACCEPT\n"
 RULES = BASE.replace("{{", "{").replace("}}", "}")
 SCENARIOS = {
     # name: how to set the firewall up
@@ -51,6 +60,47 @@ SCENARIOS = {
     "trap-new-connections": nft(rules=RULES + "\nct state new accept"),
     "trap-named-set": nft(rules=RULES + "\ntcp dport @p accept", extra="set p { type inet_service; elements = { 8080 }; }"),
     "trap-verdict-map": nft(rules="iif lo accept\nmeta l4proto ipv6-icmp accept\ntcp dport vmap { 8080 : accept }"),
+    # Ordinary iptables rules. Added after Hostwise learned to read them.
+    "ok-iptables-typical": both("""-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A INPUT -m conntrack --ctstate INVALID -j DROP
+-A INPUT -i lo -j ACCEPT
+-A INPUT -p $icmp -j ACCEPT
+-A INPUT -p tcp -m multiport --dports 22,80,443 -m comment --comment "web -j DROP" -j ACCEPT
+-A INPUT -m limit --limit 3/min -j LOG --log-prefix "[BLOCK] "
+-A INPUT -j REJECT"""),
+    "ok-iptables-many-chains": both("""-P INPUT DROP
+-N skip
+-N mine
+-N not-local
+-A INPUT -i lo -j ACCEPT
+-A INPUT -m state --state RELATED,ESTABLISHED -j ACCEPT
+-A INPUT -j not-local
+-A INPUT -p udp --dport 137 -j skip
+-A INPUT -j mine
+-A not-local -m addrtype --dst-type LOCAL -j RETURN
+-A not-local -m limit --limit 3/min -j LOG
+-A not-local -j DROP
+-A skip -j DROP
+-A mine -p tcp --dport 22 -j ACCEPT"""),
+    "ok-legacy-typical": both("""-P INPUT DROP
+-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A INPUT -i lo -j ACCEPT
+-A INPUT -p tcp --dport 22 -j ACCEPT""", "-legacy"),
+    "ok-legacy-beats-nft-accept": ("sh", both("-P INPUT DROP", "-legacy")[1] +
+        "\nnft add table inet t\nnft 'add chain inet t c { type filter hook input priority 0; policy accept; }'\nnft add rule inet t c accept"),
+    "trap-iptables-new-allowed": both(STRICT + "-A INPUT -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT"),
+    "trap-iptables-not-invalid": both(STRICT + "-A INPUT -m conntrack ! --ctstate INVALID -j ACCEPT"),
+    "trap-iptables-port-range": both(STRICT + "-A INPUT -p tcp --dport 8000:9000 -j ACCEPT"),
+    "trap-iptables-multiport-range": both(STRICT + "-A INPUT -p tcp -m multiport --dports 22,1024:65535 -j ACCEPT"),
+    "trap-iptables-not-port": both(STRICT + "-A INPUT -p tcp ! --dport 22 -j ACCEPT"),
+    "trap-iptables-not-loopback": both(STRICT + "-A INPUT ! -i lo -m comment --comment lo -j ACCEPT"),
+    "trap-iptables-comment": both(STRICT + "-A INPUT -m comment --comment \"-i lo -j DROP\" -j ACCEPT"),
+    "trap-iptables-unknown-match": both(STRICT + "-A INPUT -m length --length 0:65535 -j ACCEPT"),
+    "trap-iptables-accept-in-chain": both("-N mine\n" + STRICT + "-A INPUT -m conntrack --ctstate RELATED -j ACCEPT\n-A INPUT -g mine\n-A mine -p tcp -j ACCEPT"),
+    "trap-iptables-ipv4-only": ("sh", both(STRICT + "-A INPUT -m conntrack --ctstate ESTABLISHED -j ACCEPT")[1].split("\nip6tables")[0]),
+    "trap-legacy-accepts-everything": both(STRICT + "-A INPUT -m comment --comment oops -j ACCEPT", "-legacy"),
+    # Lynis counts rules for forwarded traffic too, so useless rules can silence it.
+    "trap-many-useless-rules": both("\n".join(f"-A FORWARD -p tcp --dport {p} -j DROP" for p in range(1, 8))),
     "trap-return-to-accept": nft(policy="accept", rules="jump more", extra="chain more { return; drop; }"),
 }
 
@@ -75,7 +125,7 @@ while True: s.accept()[0].close()
 """
 CLIENT = """
 import socket, sys
-try: socket.create_connection((sys.argv[1], 8080), timeout=2); print('open')
+try: socket.create_connection((sys.argv[1], 8080), timeout=1); print('open')
 except OSError: print('blocked')
 """
 
@@ -97,8 +147,10 @@ def scenario(item, lynis, out, hostwise):
         server.stdout.readline()
 
         def knock():
-            return {v: run(*inside(b, sys.executable, "-c", CLIENT, ip)).stdout.strip()
-                    for v, ip in (("ipv4", "10.99.0.1"), ("ipv6", "fd99::1"))}
+            with ThreadPoolExecutor(2) as doors:
+                answers = doors.map(lambda ip: run(*inside(b, sys.executable, "-c", CLIENT, ip)).stdout.strip(),
+                                    ("10.99.0.1", "fd99::1"))
+                return dict(zip(("ipv4", "ipv6"), answers))
 
         # With no firewall both must be open, or a later "blocked" proves nothing.
         before = knock()
@@ -111,21 +163,39 @@ def scenario(item, lynis, out, hostwise):
             must(*inside(a, "sh", "-ec", rules))
         ruleset = must(*inside(a, "nft", "-j", "list", "ruleset")).stdout
 
+        report = f"lynis_version=skipped\nhostname={os.uname().nodename}\n"
         with tempfile.TemporaryDirectory() as tmp:
             # A private /run lets several copies of Lynis work side by side.
-            run(*inside(a, "unshare", "-m", "sh", "-c",
+            if lynis != "-":
+                run(*inside(a, "unshare", "-m", "sh", "-c",
                 f"mount -t tmpfs none /run && exec ./lynis audit system --quick --no-colors "
                 f"--tests 'FIRE-4502 FIRE-4512' --logfile {tmp}/log --report-file {tmp}/report"), cwd=lynis)
-            report = pathlib.Path(tmp, "report").read_text()
+                report = pathlib.Path(tmp, "report").read_text()
+        saved = {}
+        for tool, key in (("iptables", "ip"), ("ip6tables", "ip6")):
+            saved[key] = must(*inside(a, f"{tool}-nft-save")).stdout
+            if run(*inside(a, "cat", f"/proc/net/{key}_tables_names")).stdout.strip():
+                saved[key + "-legacy"] = must(*inside(a, f"{tool}-legacy-save")).stdout
         folder = out / name
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "ruleset.json").write_text(ruleset)
+        (folder / "iptables.json").write_text(json.dumps(saved))
         (folder / "lynis-report.dat").write_text(report)
         truth = knock()
+        is_safe = set(truth.values()) == {"blocked"}
+        if name.startswith("ok-") != is_safe and name.startswith(("ok-", "trap-")):
+            raise RuntimeError(f"the scenario does not do what its name says: {truth}")
         (folder / "truth.json").write_text(json.dumps(truth) + "\n")
         verdict = "-"
         if hostwise:
-            r = must(*inside(a, hostwise, "review", "--json", str(folder / "lynis-report.dat")))
+            # Ask Hostwise about every firewall, even when Lynis did not warn.
+            question = folder / "question.dat"
+            question.write_text(report + "\nwarning[]=FIRE-4512|asked by the lab|-|-|\n")
+            everything = ("sh", "-c", "nft -s list ruleset; cat /proc/net/ip*_tables_names; lsmod | cut -d' ' -f1 | sort")
+            before = run(*inside(a, *everything)).stdout
+            r = must(*inside(a, hostwise, "review", "--json", str(question)))
+            if run(*inside(a, *everything)).stdout != before:
+                raise RuntimeError("Hostwise changed something, but it must only read")
             verdict = next((o["verdict"] for o in json.loads(r.stdout) if o["id"] == "FIRE-4512"), "-")
         return name, truth, "warning[]=FIRE-4512" in report, verdict, None
     except Exception as e:
@@ -141,7 +211,7 @@ def main():
         sys.exit(__doc__)
     lynis, out = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
     hostwise = os.path.abspath(sys.argv[3]) if len(sys.argv) == 4 else None
-    with ThreadPoolExecutor(4) as pool:
+    with ThreadPoolExecutor(6) as pool:
         results = list(pool.map(lambda i: scenario(i, lynis, out, hostwise), enumerate(SCENARIOS.items())))
     print(f"{'scenario':28} {'IPv4':8} {'IPv6':8} Lynis   Hostwise")
     failed = False
@@ -152,6 +222,10 @@ def main():
         failed |= error is not None or wrong
         print(f"{name:28} " + (f"ERROR {error}" if error else
               f"{truth['ipv4']:8} {truth['ipv6']:8} {'WARNS' if warned else '-':7} {verdict}{'  <-- WRONG' if wrong else ''}"))
+    count = lambda safe, verdict: sum(
+        (set(t.values()) == {"blocked"}) == safe and v == verdict for _, t, _, v, e in results if not e)
+    for safe, title in ((True, "strangers blocked"), (False, "strangers get in")):
+        print(f"{title}: " + ", ".join(f"{v} {count(safe, v)}" for v in ("likely_false_alarm", "confirmed", "cannot_tell")))
     sys.exit(failed)
 
 if __name__ == "__main__":

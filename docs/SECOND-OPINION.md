@@ -21,25 +21,34 @@ answer when every possibility ends the same way.
 
 ## The test
 
-`lab/firewall_lab.py` builds 23 small virtual networks, each with a different firewall. It runs the real
-Lynis in each one, then tries to connect from outside. That connection attempt is the truth.
-Ten scenarios were chosen before the logic was written, and 13 harder ones afterwards.
+`lab/firewall_lab.py` builds 39 small virtual networks, each with a different firewall. It runs the real
+Lynis in each one, then tries to connect from outside. That connection attempt is the truth. It also
+checks that Hostwise did not change anything.
 
-Results with Lynis 3.1.8 on Ubuntu 24.04 (25 December 2026). Lynis gave the same warning in all 23:
+Results with Lynis 3.1.8 on Ubuntu 24.04 (25 December 2026):
 
-| Truth | Scenarios | Correct verdict | Can't tell | Wrong |
-|---|---|---|---|---|
-| Strangers blocked | 8 | 6 | 2 | 0 |
-| Strangers get in | 15 | 8 | 7 | 0 |
+| Truth | Scenarios | Lynis warned | Hostwise correct | Can't tell | Wrong |
+|---|---|---|---|---|---|
+| Strangers blocked | 12 | 10 | 12 | 0 | 0 |
+| Strangers get in | 27 | 26 | 13 | 14 | 0 |
 
 The recorded rules are replayed by `go test` on every system.
+
+**Lynis can also miss a real problem.** In `trap-many-useless-rules`, seven rules about forwarded traffic
+push the count above five. Lynis then stays silent, although strangers can connect. `review` only looks
+at warnings that are in the report, so it does not catch this yet.
+
+## Two ways of writing the same rule
+
+Linux firewalls can be set up with `nft` or with `iptables`. Hostwise reads the rules with `nft`, which
+hides the details of some rules made with `iptables`. For those it asks `iptables-save`, which prints them
+in full. It only combines the two when both list the same number of rules in a chain.
 
 ## Limits
 
 - One warning is covered. All others are listed as "not reviewed".
 - We wrote the scenarios ourselves. Firewalls made by ufw, firewalld and Docker have not been tested.
-- It cannot read some rules made with `iptables`, including the very common "allow replies" rule
-  (`conntrack`), so many real computers will get `CAN'T TELL`. This is the next thing to fix.
+- Openings that depend on a range of ports, an address or a named list give `CAN'T TELL`.
 - It sees only this computer's firewall, not one in a router or at a cloud provider.
 - It needs `sudo`, because Linux shows firewall rules only to an administrator. It still changes nothing.
 - It must run on the same computer that made the report, and it looks at the rules as they are now.

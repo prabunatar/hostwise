@@ -83,6 +83,28 @@ func (s *System) FirewallRules() (string, error) {
 	return out.stdout, nil
 }
 
+// IPTablesRules lists firewall rules the iptables way. The "-save" programs only
+// print rules, despite their name. They do not save or change anything.
+func (s *System) IPTablesRules(ipv6, legacy bool) (string, error) {
+	name := "iptables"
+	if ipv6 {
+		name = "ip6tables"
+	}
+	if legacy {
+		name += "-legacy-save"
+	} else {
+		name += "-nft-save"
+	}
+	out, err := s.run(name)
+	if err != nil {
+		return "", err
+	}
+	if out.exitCode != 0 {
+		return "", errors.New(name + " could not list the rules")
+	}
+	return out.stdout, nil
+}
+
 type phrases map[string]string
 
 // phrase runs a program and translates a known phrase in its output to a word.

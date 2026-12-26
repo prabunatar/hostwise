@@ -50,7 +50,14 @@ type chain struct {
 	Type   string `json:"type"`
 	Hook   string `json:"hook"`
 	Policy string `json:"policy"`
-	rules  [][]statement
+	rules  []rule
+}
+
+// rule is written either the nft way or the iptables way.
+type rule struct {
+	nft        []statement
+	iptables   []string
+	isIPTables bool
 }
 
 type chainID struct{ family, table, name string }
@@ -107,7 +114,7 @@ func parseRuleset(data string) (ruleset, error) {
 			if c == nil {
 				return rs, errors.New("a rule belongs to an unknown chain")
 			}
-			c.rules = append(c.rules, r.Expr)
+			c.rules = append(c.rules, rule{nft: r.Expr})
 		}
 	}
 	return rs, nil
@@ -153,19 +160,8 @@ func (rs ruleset) walk(c *chain, ipFamily string, depth int) outcome {
 		return anything
 	}
 	var possible outcome
-	for _, rule := range c.rules {
-		match, action := always, next
-		for _, st := range rule {
-			m, a := rs.step(st, c, ipFamily, depth)
-			match = min(match, m)
-			if match == never {
-				break
-			}
-			if a != next {
-				action = a
-				break // an action such as accept ends the rule
-			}
-		}
+	for _, r := range c.rules {
+		match, action := rs.judge(r, c, ipFamily, depth)
 		switch match {
 		case never:
 			continue
@@ -181,6 +177,41 @@ func (rs ruleset) walk(c *chain, ipFamily string, depth int) outcome {
 	return possible | next
 }
 
+// judge decides whether a rule is about our stranger and what it then does.
+func (rs ruleset) judge(r rule, c *chain, ipFamily string, depth int) (applies, outcome) {
+	if r.isIPTables {
+		return rs.judgeIPTables(r.iptables, c, ipFamily, depth)
+	}
+	match := always
+	for _, st := range r.nft {
+		m, action := rs.step(st, c, ipFamily, depth)
+		match = min(match, m)
+		if match == never || action != next {
+			return match, action // an action such as accept ends the rule
+		}
+	}
+	return match, next
+}
+
+// follow works out what happens when a rule sends our stranger to another
+// chain. After a jump they can come back to the next rule, after a goto not.
+func (rs ruleset) follow(name string, isJump bool, c *chain, ipFamily string, depth int) outcome {
+	target := rs.chains[chainID{c.Family, c.Table, name}]
+	if target == nil {
+		return anything
+	}
+	end := rs.walk(target, ipFamily, depth+1)
+	if end&(next|back) != 0 {
+		end &^= next | back
+		if isJump {
+			end |= next
+		} else {
+			end |= back
+		}
+	}
+	return end
+}
+
 // step looks at one part of a rule: a condition or an action.
 func (rs ruleset) step(st statement, c *chain, ipFamily string, depth int) (applies, outcome) {
 	if len(st) != 1 {
@@ -190,6 +221,8 @@ func (rs ruleset) step(st statement, c *chain, ipFamily string, depth int) (appl
 		switch kind {
 		case "match":
 			return matches(raw, ipFamily), next
+		case "limit": // applies only some of the time, such as 3 times a minute
+			return maybe, next
 		case "counter", "log", "comment":
 			return always, next
 		case "accept", "dnat", "snat", "masquerade", "redirect":
@@ -205,20 +238,7 @@ func (rs ruleset) step(st statement, c *chain, ipFamily string, depth int) (appl
 			if json.Unmarshal(raw, &to) != nil {
 				return maybe, anything
 			}
-			target := rs.chains[chainID{c.Family, c.Table, to.Target}]
-			if target == nil {
-				return maybe, anything
-			}
-			end := rs.walk(target, ipFamily, depth+1)
-			if end&(next|back) != 0 {
-				end &^= next | back
-				if kind == "jump" {
-					end |= next // come back and carry on
-				} else {
-					end |= back // goto does not come back here
-				}
-			}
-			return always, end
+			return always, rs.follow(to.Target, kind == "jump", c, ipFamily, depth)
 		}
 	}
 	return maybe, anything // something we do not understand could do anything
