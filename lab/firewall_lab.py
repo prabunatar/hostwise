@@ -6,7 +6,7 @@ machine itself is never touched. In each one we run Lynis, save the firewall
 rules, and then try to connect from a second namespace. That last step is the
 truth that every tool is compared with.
 
-Linux only. Run as root on a test machine: firewall_lab.py <lynis folder> <output folder> [hostwise]
+Linux only. Run as root on a test machine: firewall_lab.py <lynis folder> <output folder> [hostwise [scenario ...]]
 Use - as the Lynis folder to skip Lynis, which is much faster when only Hostwise changed.
 """
 import json, os, pathlib, subprocess, sys, tempfile
@@ -104,6 +104,9 @@ SCENARIOS = {
     "trap-return-to-accept": nft(policy="accept", rules="jump more", extra="chain more { return; drop; }"),
 }
 
+SAYS_SAFE = ("likely_false_alarm", "no_problem")
+SAYS_UNSAFE = ("confirmed", "not_in_report")
+
 def run(*cmd, **kw):
     return subprocess.run(cmd, capture_output=True, text=True, timeout=50, **kw)
 
@@ -169,7 +172,7 @@ def scenario(item, lynis, out, hostwise):
             if lynis != "-":
                 run(*inside(a, "unshare", "-m", "sh", "-c",
                 f"mount -t tmpfs none /run && exec ./lynis audit system --quick --no-colors "
-                f"--tests 'FIRE-4502 FIRE-4512' --logfile {tmp}/log --report-file {tmp}/report"), cwd=lynis)
+                f"--tests-from-group firewalls --logfile {tmp}/log --report-file {tmp}/report"), cwd=lynis)
                 report = pathlib.Path(tmp, "report").read_text()
         saved = {}
         for tool, key in (("iptables", "ip"), ("ip6tables", "ip6")):
@@ -188,12 +191,9 @@ def scenario(item, lynis, out, hostwise):
         (folder / "truth.json").write_text(json.dumps(truth) + "\n")
         verdict = "-"
         if hostwise:
-            # Ask Hostwise about every firewall, even when Lynis did not warn.
-            question = folder / "question.dat"
-            question.write_text(report + "\nwarning[]=FIRE-4512|asked by the lab|-|-|\n")
             everything = ("sh", "-c", "nft -s list ruleset; cat /proc/net/ip*_tables_names; lsmod | cut -d' ' -f1 | sort")
             before = run(*inside(a, *everything)).stdout
-            r = must(*inside(a, hostwise, "review", "--json", str(question)))
+            r = must(*inside(a, hostwise, "review", "--json", str(folder / "lynis-report.dat")))
             if run(*inside(a, *everything)).stdout != before:
                 raise RuntimeError("Hostwise changed something, but it must only read")
             verdict = next((o["verdict"] for o in json.loads(r.stdout) if o["id"] == "FIRE-4512"), "-")
@@ -207,25 +207,29 @@ def scenario(item, lynis, out, hostwise):
             run("ip", "netns", "del", ns)
 
 def main():
-    if len(sys.argv) not in (3, 4) or os.geteuid() != 0:
+    if len(sys.argv) < 3 or os.geteuid() != 0:
         sys.exit(__doc__)
     lynis, out = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
-    hostwise = os.path.abspath(sys.argv[3]) if len(sys.argv) == 4 else None
+    if lynis != "-" and not os.path.isfile(os.path.join(lynis, "lynis")):
+        sys.exit(f"there is no Lynis in {lynis}")
+    hostwise = os.path.abspath(sys.argv[3]) if len(sys.argv) > 3 else None
+    chosen = {name: SCENARIOS[name] for name in sys.argv[4:] or SCENARIOS}
     with ThreadPoolExecutor(6) as pool:
-        results = list(pool.map(lambda i: scenario(i, lynis, out, hostwise), enumerate(SCENARIOS.items())))
+        results = list(pool.map(lambda i: scenario(i, lynis, out, hostwise), enumerate(chosen.items())))
     print(f"{'scenario':28} {'IPv4':8} {'IPv6':8} Lynis   Hostwise")
     failed = False
     for name, truth, warned, verdict, error in results:
         safe = error is None and set(truth.values()) == {"blocked"}
         # The worst mistake is calling a real problem a false alarm.
-        wrong = (verdict == "likely_false_alarm" and not safe) or (verdict == "confirmed" and safe)
+        wrong = verdict in (SAYS_UNSAFE if safe else SAYS_SAFE)
         failed |= error is not None or wrong
         print(f"{name:28} " + (f"ERROR {error}" if error else
               f"{truth['ipv4']:8} {truth['ipv6']:8} {'WARNS' if warned else '-':7} {verdict}{'  <-- WRONG' if wrong else ''}"))
-    count = lambda safe, verdict: sum(
-        (set(t.values()) == {"blocked"}) == safe and v == verdict for _, t, _, v, e in results if not e)
     for safe, title in ((True, "strangers blocked"), (False, "strangers get in")):
-        print(f"{title}: " + ", ".join(f"{v} {count(safe, v)}" for v in ("likely_false_alarm", "confirmed", "cannot_tell")))
+        rows = [(w, v) for _, t, w, v, e in results if not e and (set(t.values()) == {"blocked"}) == safe]
+        said = lambda verdicts: sum(v in verdicts for _, v in rows)
+        print(f"{title}: {len(rows)}. Lynis warned {sum(w for w, _ in rows)}. Hostwise said "
+              f"safe {said(SAYS_SAFE)}, unsafe {said(SAYS_UNSAFE)}, can't tell {said(('cannot_tell',))}")
     sys.exit(failed)
 
 if __name__ == "__main__":
