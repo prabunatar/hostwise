@@ -67,6 +67,8 @@ type ruleset struct {
 	// odd is set when a table has flags. A table can be switched off that way,
 	// so its rules may not count.
 	odd map[[2]string]bool
+	// mayRedirect is set when there could be redirect rules we have not seen.
+	mayRedirect bool
 }
 
 // parseRuleset reads the output of "nft -j list ruleset". It includes rules made
@@ -220,7 +222,7 @@ func (rs ruleset) step(st statement, c *chain, ipFamily string, depth int) (appl
 	for kind, raw := range st {
 		switch kind {
 		case "match":
-			return matches(raw, ipFamily), next
+			return rs.matches(raw, ipFamily), next
 		case "limit": // applies only some of the time, such as 3 times a minute
 			return maybe, next
 		case "counter", "log", "comment":
@@ -245,8 +247,9 @@ func (rs ruleset) step(st statement, c *chain, ipFamily string, depth int) (appl
 }
 
 // matches decides whether a condition is about our stranger: someone else on
-// the network, starting a new TCP or UDP connection to a port not named here.
-func matches(raw json.RawMessage, ipFamily string) applies {
+// the network, starting a new TCP or UDP connection to this computer's own
+// address, on a port not named here.
+func (rs ruleset) matches(raw json.RawMessage, ipFamily string) applies {
 	var m struct {
 		Op    string
 		Left  map[string]json.RawMessage
@@ -255,7 +258,10 @@ func matches(raw json.RawMessage, ipFamily string) applies {
 	if json.Unmarshal(raw, &m) != nil || len(m.Left) != 1 {
 		return maybe
 	}
-	var field struct{ Key, Protocol, Field string }
+	var field struct {
+		Key, Protocol, Field, Result string
+		Flags                        []string
+	}
 	for kind, left := range m.Left {
 		if json.Unmarshal(left, &field) != nil {
 			return maybe
@@ -277,6 +283,12 @@ func matches(raw json.RawMessage, ipFamily string) applies {
 		switch {
 		case kind == "ct" && field.Key == "state" && is && only(values, "established", "related", "invalid"):
 			return never
+		case kind == "ct" && field.Key == "status" && is && only(values, "dnat") && !rs.redirects():
+			return never // nothing on this computer redirects connections
+		case kind == "fib" && field.Result == "type" && len(field.Flags) == 1 && field.Flags[0] == "daddr" && len(values) == 1:
+			if name, ok := values[0].(string); ok && (is || m.Op == "!=") {
+				return addressedTo(name, !is)
+			}
 		case kind == "meta" && (field.Key == "iif" || field.Key == "iifname") && only(values, "lo"):
 			if is {
 				return never
@@ -301,6 +313,53 @@ func matches(raw json.RawMessage, ipFamily string) applies {
 		}
 	}
 	return maybe
+}
+
+// addressedTo answers questions about the kind of address the stranger connects
+// to. It is always this computer's own ("local") address.
+func addressedTo(kind string, negated bool) applies {
+	answer := maybe
+	switch kind {
+	case "local":
+		answer = always
+	case "broadcast", "multicast", "anycast", "unicast":
+		answer = never
+	}
+	if negated {
+		answer = always - answer // swaps never and always, and keeps maybe
+	}
+	return answer
+}
+
+// redirects reports whether any rule might send a connection somewhere else,
+// such as a port forward.
+func (rs ruleset) redirects() bool {
+	if rs.mayRedirect {
+		return true
+	}
+	for _, c := range rs.chains {
+		for _, r := range c.rules {
+			for i, word := range r.iptables {
+				if (word == "-j" || word == "-g") && i+1 < len(r.iptables) {
+					switch r.iptables[i+1] {
+					case "ACCEPT", "DROP", "REJECT", "RETURN", "LOG", "NFLOG", "MASQUERADE", "SNAT", "MARK", "CONNMARK":
+					default:
+						if rs.chains[chainID{c.Family, c.Table, r.iptables[i+1]}] == nil {
+							return true // DNAT, REDIRECT, or something we do not know
+						}
+					}
+				}
+			}
+			for _, st := range r.nft {
+				for _, kind := range []string{"dnat", "redirect", "tproxy", "xt"} {
+					if _, ok := st[kind]; ok {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 // plainValues reads one value or a simple list. Ranges and named sets are not

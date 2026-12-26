@@ -134,6 +134,7 @@ func strangerAccess(pc Computer) (Access, []string) {
 			}
 		}
 		legacyRead := !hasLegacyRules(pc, f.legacy) || addLegacyRules(rules, pc, f.family)
+		rules.mayRedirect = !legacyRead
 		result := rules.access(f.family)
 		note := ""
 		if result == Open && !legacyRead {
