@@ -4,6 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"net/netip"
+	"slices"
 	"strings"
 
 	"github.com/prabunatar/hostwise/internal/check"
@@ -16,7 +19,10 @@ const (
 	Confirmed  Verdict = "confirmed"
 	FalseAlarm Verdict = "likely_false_alarm"
 	CannotTell Verdict = "cannot_tell"
-	NotCovered Verdict = "not_covered"
+	// CheckOpenings is for a firewall that works, but has openings that surprise
+	// many people. Only the owner knows whether they are there on purpose.
+	CheckOpenings Verdict = "check_openings"
+	NotCovered    Verdict = "not_covered"
 	// These two are for things that the report does not warn about.
 	NotInReport Verdict = "not_in_report"
 	NoProblem   Verdict = "no_problem"
@@ -31,6 +37,9 @@ type Opinion struct {
 	Verdict  Verdict  `json:"verdict"`
 	Summary  string   `json:"summary"`
 	Evidence []string `json:"evidence"`
+	// Openings lists every door that is not certainly shut. An empty list means
+	// that all of them are. It is left out if the warning is not about doors.
+	Openings []Opening `json:"openings,omitzero"`
 }
 
 // Computer is what a review may look at. It only ever reads.
@@ -40,6 +49,8 @@ type Computer interface {
 	// either modern or old-style ("legacy") rules.
 	IPTablesRules(ipv6, legacy bool) (string, error)
 	File(path string) (string, error)
+	// Addresses lists the addresses that others can reach this computer at.
+	Addresses() ([]netip.Addr, error)
 }
 
 // Run reviews every warning in a report. It also checks the firewall when there
@@ -52,7 +63,7 @@ func Run(rep LynisReport, pc Computer) []Opinion {
 		o := Opinion{Finding: f, Verdict: NotCovered, Summary: "Hostwise cannot review this warning yet.", Evidence: []string{}}
 		if f.ID == firewallTest {
 			firewallDone = true
-			reviewFirewall(&o, pc)
+			reviewFirewall(&o, pc, true)
 		}
 		opinions = append(opinions, o)
 	}
@@ -61,7 +72,7 @@ func Run(rep LynisReport, pc Computer) []Opinion {
 		if !rep.Ran[firewallTest] {
 			o.Message = "nothing (it did not run this test)"
 		}
-		checkFirewall(&o, pc)
+		reviewFirewall(&o, pc, false)
 		opinions = append(opinions, o)
 	}
 	return opinions
@@ -69,135 +80,102 @@ func Run(rep LynisReport, pc Computer) []Opinion {
 
 // reviewFirewall double-checks "iptables module(s) loaded, but no rules active".
 // Lynis counts the rules that iptables lists and warns if there are five or
-// fewer. We ask instead whether strangers are actually kept out.
-func reviewFirewall(o *Opinion, pc Computer) {
-	var access Access
-	access, o.Evidence = strangerAccess(pc)
-	switch access {
-	case Open:
+// fewer. We ask instead whether strangers are actually kept out, and we also ask
+// when Lynis gave no warning.
+func reviewFirewall(o *Opinion, pc Computer, warned bool) {
+	var found level
+	found, o.Openings, o.Evidence = firewallDoors(pc)
+	switch {
+	case found == unprotected && warned:
 		o.Verdict = Confirmed
 		o.Summary = "The risk is real: this computer's firewall does not stop unexpected connections."
-	case Blocked:
-		o.Verdict = FalseAlarm
-		o.Summary = "The firewall blocks unexpected connections. Lynis only counted iptables rules."
-	default:
-		o.Verdict = CannotTell
-		o.Summary = "Hostwise could not get a clear answer, so treat this warning as real."
-	}
-}
-
-// checkFirewall asks the same question when Lynis did not raise it.
-func checkFirewall(o *Opinion, pc Computer) {
-	var access Access
-	access, o.Evidence = strangerAccess(pc)
-	switch access {
-	case Open:
+	case found == unprotected:
 		o.Verdict = NotInReport
 		o.Summary = "There is a problem: this computer's firewall does not stop unexpected connections."
-	case Blocked:
+	case found == protected && warned:
+		o.Verdict = FalseAlarm
+		o.Summary = "The firewall blocks unexpected connections. Lynis only counted iptables rules."
+	case found == protected:
 		o.Verdict = NoProblem
 		o.Summary = "The firewall blocks unexpected connections."
+	case found == questionable:
+		o.Verdict = CheckOpenings
+		o.Summary = "The firewall works, but check that these openings are meant to be there."
+	case warned:
+		o.Verdict = CannotTell
+		o.Summary = "Hostwise could not get a clear answer, so treat this warning as real."
 	default:
 		o.Verdict = CannotTell
 		o.Summary = "Hostwise could not get a clear answer, so check the firewall by hand."
 	}
 }
 
-// strangerAccess decides whether a stranger on the network can connect to this
-// computer, and lists what the decision is based on. If they can get in over
-// either IPv4 or IPv6, the answer is Open.
-func strangerAccess(pc Computer) (Access, []string) {
-	data, err := pc.FirewallRules()
+// firewallDoors finds every door that others on the network can get in through.
+// The level is that of the worst IP version, because one open way in is enough.
+func firewallDoors(pc Computer) (worst level, openings []Opening, evidence []string) {
+	own, err := pc.Addresses()
 	if err != nil {
-		return Unclear, []string{check.Clean("firewall rules: " + err.Error())}
+		own = nil // not knowing our addresses makes some answers less precise
 	}
-	rules, err := parseRuleset(data)
-	if err != nil {
-		return Unclear, []string{check.Clean("firewall rules could not be understood: " + err.Error())}
-	}
-
-	evidence := []string{}
-	families := []struct{ family, name, legacy string }{{"ip", "IPv4", "/proc/net/ip_tables_names"}}
-	if usesIPv6(pc) {
-		families = append(families, struct{ family, name, legacy string }{"ip6", "IPv6", "/proc/net/ip6_tables_names"})
-	} else {
+	families := []string{"ip", "ip6"}
+	if len(own) > 0 && !slices.ContainsFunc(own, netip.Addr.Is6) {
+		families = families[:1]
 		evidence = append(evidence, "IPv6: not in use")
 	}
-	count := map[Access]int{}
-	for _, f := range families {
-		if rules.hidesDetails(f.family) {
-			// If this fails, the rules simply stay unexplained, which means "unclear".
-			if data, err := pc.IPTablesRules(f.family == "ip6", false); err == nil {
-				if details, err := parseIPTables(data, f.family, ""); err == nil {
-					rules.fillIn(details)
-				}
+
+	rules, problem := newRuleset(own), ""
+	if data, err := pc.FirewallRules(); err != nil {
+		problem = "the rules could not be read: " + check.Clean(err.Error())
+	} else if err := rules.readNFT(data); err != nil {
+		problem = "the rules could not be understood: " + check.Clean(err.Error())
+	}
+	var surveys []survey
+	for _, family := range families {
+		s := unreadable(family, problem)
+		if problem == "" {
+			s = surveyDoors(rules, pc, family)
+		}
+		surveys = append(surveys, s)
+		openings = append(openings, s.openings...)
+		worst = max(worst, s.level)
+	}
+	if openings == nil {
+		openings = []Opening{} // we looked, and every door is shut
+	}
+	return worst, openings, append(evidence, describe(surveys)...)
+}
+
+// surveyDoors adds what the nft program does not show, and then tries the doors.
+func surveyDoors(rules *ruleset, pc Computer, family string) survey {
+	if rules.hidesDetails(family) {
+		// If this fails, these rules stay unexplained, and so their doors unclear.
+		if data, err := pc.IPTablesRules(family == "ip6", false); err == nil {
+			if details, err := rules.readIPTables(data, family, ""); err == nil {
+				rules.fillIn(details)
 			}
 		}
-		legacyRead := !hasLegacyRules(pc, f.legacy) || addLegacyRules(rules, pc, f.family)
-		rules.mayRedirect = !legacyRead
-		result := rules.access(f.family)
-		note := ""
-		if result == Open && !legacyRead {
-			result, note = Unclear, " (old-style iptables rules exist, but could not be read)"
-		}
-		count[result]++
-		evidence = append(evidence, fmt.Sprintf("%s: unexpected connections are %s%s", f.name, describe(result), note))
 	}
-	switch {
-	case count[Open] > 0:
-		return Open, evidence
-	case count[Unclear] > 0:
-		return Unclear, evidence
+	if hasLegacyRules(pc, family) && !addLegacyRules(rules, pc, family) {
+		return unreadable(family, "there are old-style iptables rules that could not be read")
 	}
-	return Blocked, evidence
+	return rules.survey(family)
 }
 
-func describe(a Access) string {
-	switch a {
-	case Blocked:
-		return "blocked, except on ports opened on purpose"
-	case Open:
-		return "allowed in"
-	}
-	return "unclear, because some rules are too complex for Hostwise"
-}
-
-// usesIPv6 is true unless Linux clearly says that only the internal "lo"
-// connection, or nothing at all, has an IPv6 address.
-func usesIPv6(pc Computer) bool {
-	data, err := pc.File("/proc/net/if_inet6")
-	if errors.Is(err, check.ErrMissing) {
-		return false
-	}
-	if err != nil {
-		return true
-	}
-	for _, line := range strings.Split(data, "\n") {
-		words := strings.Fields(line)
-		if len(words) > 0 && words[len(words)-1] != "lo" {
-			return true
-		}
-	}
-	return false
-}
-
-func addLegacyRules(rules ruleset, pc Computer, family string) bool {
+func addLegacyRules(rules *ruleset, pc Computer, family string) bool {
 	data, err := pc.IPTablesRules(family == "ip6", true)
 	if err != nil {
 		return false
 	}
-	chains, err := parseIPTables(data, family, "legacy ")
+	chains, err := rules.readIPTables(data, family, "legacy ")
 	if err != nil {
 		return false
 	}
-	for id, c := range chains {
-		rules.chains[id] = c
-	}
+	maps.Copy(rules.chains, chains)
 	return true
 }
 
-func hasLegacyRules(pc Computer, path string) bool {
-	data, err := pc.File(path)
+func hasLegacyRules(pc Computer, family string) bool {
+	data, err := pc.File("/proc/net/" + family + "_tables_names")
 	if errors.Is(err, check.ErrMissing) {
 		return false
 	}
@@ -208,7 +186,7 @@ func hasLegacyRules(pc Computer, path string) bool {
 func Text(w io.Writer, date string, opinions []Opinion) error {
 	labels := map[Verdict]string{
 		Confirmed: "CONFIRMED", FalseAlarm: "LIKELY FALSE ALARM", CannotTell: "CAN'T TELL",
-		NotInReport: "PROBLEM NOT IN REPORT", NoProblem: "NO PROBLEM FOUND",
+		NotInReport: "PROBLEM NOT IN REPORT", NoProblem: "NO PROBLEM FOUND", CheckOpenings: "OPEN ON PURPOSE?",
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Second opinion on a Lynis report from %s\n\n", check.Clean(date))

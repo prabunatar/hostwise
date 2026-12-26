@@ -76,19 +76,26 @@ sudo hostwise review /var/log/lynis-report.dat
 LIKELY FALSE ALARM  FIRE-4512
   Lynis said: iptables module(s) loaded, but no rules active
   Hostwise:   The firewall blocks unexpected connections. Lynis only counted iptables rules.
+    - IPv4 and IPv6: anyone can connect to TCP 22
+    - IPv4 and IPv6: everything else is blocked
 ```
 
-If Lynis did not mention the firewall but strangers can get in, it says so too:
+It lists every open door (port) and who can use it. If a working firewall has a large opening, it asks
+whether that is on purpose:
 
 ```text
-PROBLEM NOT IN REPORT  FIRE-4512
-  Lynis said: nothing (it ran this test and gave no warning)
-  Hostwise:   There is a problem: this computer's firewall does not stop unexpected connections.
-  To fix it, see: hostwise explain firewall
+OPEN ON PURPOSE?  FIRE-4512
+  Lynis said: iptables module(s) loaded, but no rules active
+  Hostwise:   The firewall works, but check that these openings are meant to be there.
+    - IPv4 and IPv6: anyone can connect to TCP 8000-9000
+    - IPv4 and IPv6: everything else is blocked
 ```
 
+And if Lynis did not mention the firewall but strangers can get in, it says `PROBLEM NOT IN REPORT`.
+
 It covers **one** Lynis test so far, `FIRE-4512`. When it is not sure, it says `CAN'T TELL`, and you
-should check the firewall by hand. See [how it was tested](docs/SECOND-OPINION.md).
+should check the firewall by hand. We compared its answers with real firewalls, by knocking on their
+doors. See [how it was tested](docs/SECOND-OPINION.md).
 
 ## Learn more
 

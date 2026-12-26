@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -103,6 +105,26 @@ func (s *System) IPTablesRules(ipv6, legacy bool) (string, error) {
 		return "", errors.New(name + " could not list the rules")
 	}
 	return out.stdout, nil
+}
+
+// Addresses lists the addresses that others can reach this computer at. It
+// leaves out "loopback", which a computer uses to talk to itself.
+func (s *System) Addresses() ([]netip.Addr, error) {
+	list, err := net.InterfaceAddrs()
+	if err != nil {
+		return nil, err
+	}
+	addresses := []netip.Addr{}
+	for _, a := range list {
+		p, err := netip.ParsePrefix(a.String())
+		if err != nil {
+			return nil, err
+		}
+		if own := p.Addr().Unmap(); !own.IsLoopback() {
+			addresses = append(addresses, own)
+		}
+	}
+	return addresses, nil
 }
 
 type phrases map[string]string

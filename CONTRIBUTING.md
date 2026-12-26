@@ -67,6 +67,26 @@ your computer. If you need a new command, add it to the menu in `internal/probe/
 A fact must be read-only, must work without admin rights, and must return an error for any answer it
 does not recognise.
 
+## Explain a firewall rule
+
+`internal/review/testdata/nft-rules.txt` is a list of firewall rules with their meaning in plain words:
+
+```text
+drop:   tcp dport 22-25 accept => IPv4 and IPv6: anyone can connect to TCP 22-25
+```
+
+In words: everyone is blocked, except at ports 22 to 25. If you know a kind of rule that is not in the
+list, add a line for it. `lab/nft_rules.py` then loads it into a real firewall, knocks on its doors to see
+if the meaning is right, and records how Linux prints the rule. It needs a Linux test machine:
+
+```bash
+go build
+sudo python3 lab/nft_rules.py internal/review/testdata/nft-rules.txt out ./hostwise
+cp out/nft-rules.json internal/review/testdata/
+```
+
+Do you not have one? Open a pull request with only your line, and someone else can record it.
+
 ## Before you open a pull request
 
 ```bash
