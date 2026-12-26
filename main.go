@@ -37,7 +37,7 @@ Usage:
   hostwise scan [options]     check this computer
   hostwise list               show every check
   hostwise explain <id>       explain one check and how to fix it
-  hostwise review <report>    double-check the warnings in a Lynis report (Linux, early)
+  hostwise review <report>    double-check a Lynis report on this computer (Linux, early)
   hostwise facts              show the lookups that check files can use
   hostwise validate <folder>  test your own check files for mistakes
   hostwise version            show the version

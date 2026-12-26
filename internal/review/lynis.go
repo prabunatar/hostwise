@@ -19,12 +19,15 @@ type LynisReport struct {
 	Hostname string
 	Date     string
 	Warnings []Finding
+	// Ran holds the tests that Lynis actually ran. It skips many of them when
+	// it is started without sudo.
+	Ran map[string]bool
 }
 
 // ParseLynis reads lynis-report.dat, which has one "key=value" on each line.
 // Warnings look like: warning[]=FIRE-4512|message|details|solution|
 func ParseLynis(r io.Reader) (LynisReport, error) {
-	var rep LynisReport
+	rep := LynisReport{Ran: map[string]bool{}}
 	isLynis := false
 	lines := bufio.NewScanner(r)
 	lines.Buffer(nil, 1<<20)
@@ -40,6 +43,10 @@ func ParseLynis(r io.Reader) (LynisReport, error) {
 			rep.Hostname = value
 		case "report_datetime_start":
 			rep.Date = value
+		case "tests_executed": // FIRE-4513|FIRE-4512|...
+			for _, id := range strings.Split(value, "|") {
+				rep.Ran[id] = true
+			}
 		case "warning[]":
 			parts := strings.Split(value, "|")
 			f := Finding{ID: parts[0]}

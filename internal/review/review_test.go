@@ -108,6 +108,13 @@ func TestFirewallLab(t *testing.T) {
 			if got.Verdict != want[name] {
 				t.Errorf("got %s, want %s: %v", got.Verdict, want[name], got.Evidence)
 			}
+
+			// Without a warning from Lynis, the conclusion must be the same.
+			silent := map[Verdict]Verdict{Confirmed: NotInReport, FalseAlarm: NoProblem, CannotTell: CannotTell}
+			opinions := Run(LynisReport{}, pc)
+			if len(opinions) != 1 || opinions[0].Verdict != silent[want[name]] {
+				t.Errorf("without a warning: got %+v, want %s", opinions, silent[want[name]])
+			}
 		})
 	}
 }
@@ -220,6 +227,34 @@ func TestChainLoopDoesNotHang(t *testing.T) {
 		{"rule":{"family":"ip","table":"t","chain":"c","expr":[{"jump":{"target":"c"}}]}}]}`
 	if got := reviewRules(fakePC{rules: loop}).Verdict; got != CannotTell {
 		t.Errorf("got %s", got)
+	}
+}
+
+func TestSilentReportSaysWhetherTheTestRan(t *testing.T) {
+	for report, want := range map[string]string{
+		"lynis_version=3\ntests_executed=FIRE-4513|FIRE-4512|\n": "gave no warning",
+		"lynis_version=3\ntests_skipped=FIRE-4512|\n":            "did not run",
+	} {
+		rep, err := ParseLynis(strings.NewReader(report))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := Run(rep, fakePC{rules: "oops"})[0].Message; !strings.Contains(got, want) {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}
+
+func TestText(t *testing.T) {
+	var out strings.Builder
+	opinions := Run(LynisReport{Warnings: []Finding{{ID: "ABCD-1234", Message: "x"}}}, fakePC{rules: `{"nftables":[]}`})
+	if err := Text(&out, "today", opinions); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"PROBLEM NOT IN REPORT  FIRE-4512", "hostwise explain firewall", "Not reviewed (treat these as real): ABCD-1234"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("%q is missing from:\n%s", want, out.String())
+		}
 	}
 }
 

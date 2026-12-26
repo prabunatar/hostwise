@@ -17,7 +17,13 @@ const (
 	FalseAlarm Verdict = "likely_false_alarm"
 	CannotTell Verdict = "cannot_tell"
 	NotCovered Verdict = "not_covered"
+	// These two are for things that the report does not warn about.
+	NotInReport Verdict = "not_in_report"
+	NoProblem   Verdict = "no_problem"
 )
+
+// firewallTest is the Lynis test that looks for a firewall without rules.
+const firewallTest = "FIRE-4512"
 
 // Opinion is a warning together with our verdict and the reasons for it.
 type Opinion struct {
@@ -36,15 +42,26 @@ type Computer interface {
 	File(path string) (string, error)
 }
 
-// Run reviews every warning in a report.
+// Run reviews every warning in a report. It also checks the firewall when there
+// is no warning about it, because Lynis can miss a firewall that stops nobody.
 func Run(rep LynisReport, pc Computer) []Opinion {
 	opinions := []Opinion{}
+	firewallDone := false
 	for _, f := range rep.Warnings {
 		f.ID, f.Message = check.Clean(f.ID), check.Clean(f.Message)
 		o := Opinion{Finding: f, Verdict: NotCovered, Summary: "Hostwise cannot review this warning yet.", Evidence: []string{}}
-		if f.ID == "FIRE-4512" {
+		if f.ID == firewallTest {
+			firewallDone = true
 			reviewFirewall(&o, pc)
 		}
+		opinions = append(opinions, o)
+	}
+	if !firewallDone {
+		o := Opinion{Finding: Finding{ID: firewallTest, Message: "nothing (it ran this test and gave no warning)"}}
+		if !rep.Ran[firewallTest] {
+			o.Message = "nothing (it did not run this test)"
+		}
+		checkFirewall(&o, pc)
 		opinions = append(opinions, o)
 	}
 	return opinions
@@ -54,26 +71,57 @@ func Run(rep LynisReport, pc Computer) []Opinion {
 // Lynis counts the rules that iptables lists and warns if there are five or
 // fewer. We ask instead whether strangers are actually kept out.
 func reviewFirewall(o *Opinion, pc Computer) {
-	cannotTell := func(why string) {
-		o.Verdict, o.Summary = CannotTell, "Hostwise could not get a clear answer, so treat this warning as real."
-		o.Evidence = append(o.Evidence, check.Clean(why))
+	var access Access
+	access, o.Evidence = strangerAccess(pc)
+	switch access {
+	case Open:
+		o.Verdict = Confirmed
+		o.Summary = "The risk is real: this computer's firewall does not stop unexpected connections."
+	case Blocked:
+		o.Verdict = FalseAlarm
+		o.Summary = "The firewall blocks unexpected connections. Lynis only counted iptables rules."
+	default:
+		o.Verdict = CannotTell
+		o.Summary = "Hostwise could not get a clear answer, so treat this warning as real."
 	}
+}
+
+// checkFirewall asks the same question when Lynis did not raise it.
+func checkFirewall(o *Opinion, pc Computer) {
+	var access Access
+	access, o.Evidence = strangerAccess(pc)
+	switch access {
+	case Open:
+		o.Verdict = NotInReport
+		o.Summary = "There is a problem: this computer's firewall does not stop unexpected connections."
+	case Blocked:
+		o.Verdict = NoProblem
+		o.Summary = "The firewall blocks unexpected connections."
+	default:
+		o.Verdict = CannotTell
+		o.Summary = "Hostwise could not get a clear answer, so check the firewall by hand."
+	}
+}
+
+// strangerAccess decides whether a stranger on the network can connect to this
+// computer, and lists what the decision is based on. If they can get in over
+// either IPv4 or IPv6, the answer is Open.
+func strangerAccess(pc Computer) (Access, []string) {
 	data, err := pc.FirewallRules()
 	if err != nil {
-		cannotTell("firewall rules: " + err.Error())
-		return
+		return Unclear, []string{check.Clean("firewall rules: " + err.Error())}
 	}
 	rules, err := parseRuleset(data)
 	if err != nil {
-		cannotTell("firewall rules could not be understood: " + err.Error())
-		return
+		return Unclear, []string{check.Clean("firewall rules could not be understood: " + err.Error())}
 	}
 
+	evidence := []string{}
 	families := []struct{ family, name, legacy string }{{"ip", "IPv4", "/proc/net/ip_tables_names"}}
 	if usesIPv6(pc) {
 		families = append(families, struct{ family, name, legacy string }{"ip6", "IPv6", "/proc/net/ip6_tables_names"})
 	} else {
-		o.Evidence = append(o.Evidence, "IPv6: not in use")
+		evidence = append(evidence, "IPv6: not in use")
 	}
 	count := map[Access]int{}
 	for _, f := range families {
@@ -92,19 +140,15 @@ func reviewFirewall(o *Opinion, pc Computer) {
 			result, note = Unclear, " (old-style iptables rules exist, but could not be read)"
 		}
 		count[result]++
-		o.Evidence = append(o.Evidence, fmt.Sprintf("%s: unexpected connections are %s%s", f.name, describe(result), note))
+		evidence = append(evidence, fmt.Sprintf("%s: unexpected connections are %s%s", f.name, describe(result), note))
 	}
 	switch {
 	case count[Open] > 0:
-		o.Verdict = Confirmed
-		o.Summary = "The risk is real: this computer's firewall does not stop unexpected connections."
+		return Open, evidence
 	case count[Unclear] > 0:
-		o.Verdict = CannotTell
-		o.Summary = "Hostwise could not get a clear answer, so treat this warning as real."
-	default:
-		o.Verdict = FalseAlarm
-		o.Summary = "The firewall blocks unexpected connections. Lynis only counted iptables rules."
+		return Unclear, evidence
 	}
+	return Blocked, evidence
 }
 
 func describe(a Access) string {
@@ -163,6 +207,7 @@ func hasLegacyRules(pc Computer, path string) bool {
 func Text(w io.Writer, date string, opinions []Opinion) error {
 	labels := map[Verdict]string{
 		Confirmed: "CONFIRMED", FalseAlarm: "LIKELY FALSE ALARM", CannotTell: "CAN'T TELL",
+		NotInReport: "PROBLEM NOT IN REPORT", NoProblem: "NO PROBLEM FOUND",
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Second opinion on a Lynis report from %s\n\n", check.Clean(date))
@@ -176,10 +221,10 @@ func Text(w io.Writer, date string, opinions []Opinion) error {
 		for _, e := range o.Evidence {
 			fmt.Fprintf(&b, "    - %s\n", e)
 		}
+		if o.Verdict == Confirmed || o.Verdict == NotInReport {
+			b.WriteString("  To fix it, see: hostwise explain firewall\n")
+		}
 		b.WriteString("\n")
-	}
-	if len(opinions) == 0 {
-		b.WriteString("The report has no warnings.\n")
 	}
 	if len(skipped) > 0 {
 		fmt.Fprintf(&b, "Not reviewed (treat these as real): %s\n", strings.Join(skipped, ", "))
