@@ -74,6 +74,48 @@ A **test** is a small program that checks another one. Ours use a pretend comput
 is off, does Hostwise say FAIL?" **CI**, short for continuous integration, runs all the tests on real
 Windows, macOS and Linux machines each time someone proposes a change on GitHub.
 
+## How the second opinion works
+
+`hostwise review` answers one question: through which doors can a stranger get into this computer?
+
+### Guards, doors and visitors
+
+A **port** is a numbered door that a program can wait behind. A **firewall** is a guard with a list of
+rules, such as "let visitors in at door 22" or "send away everyone from this street". The guard reads the
+list from the top and stops at the first rule that decides.
+
+Hostwise reads the same list and imagines a visitor. At each rule it asks: is this about my visitor? The
+answer is *never*, *maybe* or *always*. *Maybe* is for things it does not know, such as "at most three
+visitors a minute". It then follows both possibilities, and is only sure if they end the same way.
+
+### One visitor for a whole street (equivalence classes)
+
+There are 65,535 doors for each kind of message, and four billion addresses to come from. That is just
+IPv4. Trying every combination one by one would take years. But look at this list:
+
+```text
+doors 8000 to 9000: let them in
+all others:         send them away
+```
+
+Door 8001 is treated exactly like door 8002. Something new can only happen where a rule starts or stops
+applying. So three visitors are enough: at door 1, at door 8000 and at door 9001. Hostwise puts a mark at
+each of those places while it reads the rules, and then sends one visitor for each stretch in between.
+Testers call such a stretch an **equivalence class**.
+
+### Visitors choose what suits them (thinking like an attacker)
+
+Visitors also send from a door on their own side, and they choose which one. That matters for a rule like
+"let in everything sent from door 53". It is meant for answers from the internet's address book, which
+come from that door. But anyone can send from there. So Hostwise tries all the choices that a visitor
+has, and reports whatever gets them furthest.
+
+### Rolling dice (randomised testing)
+
+People test what they think of. That is why `lab/random_firewalls.py` makes firewalls by rolling dice,
+loads them into a real Linux computer, and knocks on their doors. If Hostwise said "blocked" and a knock
+gets in, we have found a mistake. This found several that we would never have thought of.
+
 ## Reading the code
 
 Start small and follow this order:
@@ -85,6 +127,9 @@ Start small and follow this order:
 | `internal/check/engine.go` | How a result is decided |
 | `internal/probe/facts.go` | The menu of lookups |
 | `main.go` | How typed commands reach the rest of the program |
+| `internal/review/testdata/nft-rules.txt` | What 140 firewall rules mean, in plain words |
+| `internal/review/conditions.go` | How a rule becomes a question about a visitor |
+| `internal/review/marks.go` | The trick with the stretches |
 
 Some Go words you will meet:
 

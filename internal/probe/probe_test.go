@@ -2,9 +2,11 @@ package probe
 
 import (
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -171,5 +173,28 @@ func TestProgramsOnPathAreIgnored(t *testing.T) {
 	t.Setenv("PATH", dir)
 	if _, err := runCommand("hostwise-fake"); err == nil {
 		t.Error("a program outside the system folders was run")
+	}
+}
+
+func TestAddresses(t *testing.T) {
+	addresses, err := (&System{}).Addresses()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range addresses {
+		if a.IsLoopback() || a.Is4In6() {
+			t.Errorf("%s does not belong in the list", a)
+		}
+	}
+	// This asks which of our addresses is used to talk to others. It sends nothing,
+	// and the address after "udp" is one that is reserved for examples.
+	conn, err := net.Dial("udp", "192.0.2.1:9")
+	if err != nil {
+		t.Skip("this computer is offline")
+	}
+	defer conn.Close()
+	used := conn.LocalAddr().(*net.UDPAddr).AddrPort().Addr().Unmap()
+	if !slices.Contains(addresses, used) {
+		t.Errorf("%s is missing from the list", used)
 	}
 }

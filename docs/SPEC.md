@@ -93,8 +93,8 @@ you see progress on one machine. It is not a guarantee of safety.
 ## Known limits
 
 - Windows firewall results come from local settings. Group Policy or a third-party firewall can differ.
-- Linux firewall detection looks for ufw, firewalld and nftables being on. It does not judge the rules,
-  and it does not see hand-written iptables rules.
+- In `scan`, Linux firewall detection looks for ufw, firewalld and nftables being on. It does not judge
+  the rules, and it does not see hand-written iptables rules. `hostwise review` does both.
 - `ssh-root-login` reads the general settings and does not evaluate `Match` blocks.
 - `auto-updates` on Linux knows apt and dnf only.
 

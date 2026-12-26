@@ -2,3 +2,5 @@
 /hostwise.exe
 /dist/
 .DS_Store
+/out/
+__pycache__/
