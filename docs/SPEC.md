@@ -39,6 +39,7 @@ on being easy to understand and safe to extend.
 - One self-contained program for Windows, macOS and Linux, on Intel/AMD and ARM processors
 - Nine checks (below)
 - Commands: `scan`, `list`, `explain`, `facts`, `validate`, `version`
+- `review`: a [second opinion](SECOND-OPINION.md) on one Lynis warning, on Linux
 - Text output for people, JSON output for programs
 - `--fail-on` and `--strict` for automated pipelines
 - Extra checks loaded from a folder with `--checks`
@@ -106,6 +107,8 @@ you see progress on one machine. It is not a guarantee of safety.
 - **Later** FreeBSD support, translations
 
 ## Version 0.1 is done when
+
+Until then, downloads are test versions with names such as `v0.1.0-beta.1`.
 
 - [ ] Automated tests pass on Windows, macOS and Linux
 - [ ] Someone has compared each check with the real setting on a real machine of each type

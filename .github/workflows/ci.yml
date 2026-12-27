@@ -46,3 +46,7 @@ jobs:
       - run: test -z "$(gofmt -l .)"
       - run: go mod tidy -diff
       - run: go run . validate checks
+      - name: Build the files that people download, and try one
+        run: |
+          bash .github/build-release.sh v0.0.0-test
+          test "$(dist/hostwise-linux-amd64 version)" = "hostwise v0.0.0-test"

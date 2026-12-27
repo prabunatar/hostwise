@@ -51,14 +51,26 @@ firewalls made by rolling dice.
 
 ## Try it
 
-> **Status: early version.** The second opinion works on Linux, was tested on Ubuntu 24.04, and covers
+> **Status: test version.** The second opinion works on Linux, was tested on Ubuntu 24.04, and covers
 > one Lynis warning so far.
 
-There are no ready-made downloads yet. Install [Go](https://go.dev/dl/) and Lynis, download this
-repository, and run this in its folder:
+**1. Download it.** It is one file, and there is nothing to install. In a terminal on Linux:
 
 ```bash
-go build
+curl -fLo hostwise https://github.com/prabunatar/hostwise/releases/download/v0.1.0-beta.1/hostwise-linux-amd64
+chmod +x hostwise
+```
+
+On a Mac, the same two commands work with `hostwise-macos-arm64` (Apple chip) or `hostwise-macos-amd64`
+(Intel chip) at the end of the address. On Windows, use PowerShell:
+
+```powershell
+curl.exe -fLo hostwise.exe https://github.com/prabunatar/hostwise/releases/download/v0.1.0-beta.1/hostwise-windows-amd64.exe
+```
+
+**2. Get a second opinion** (Linux, with Lynis installed):
+
+```bash
 sudo lynis audit system
 sudo ./hostwise review /var/log/lynis-report.dat
 ```
@@ -66,12 +78,27 @@ sudo ./hostwise review /var/log/lynis-report.dat
 `sudo` is needed because Linux shows its firewall rules only to an administrator. Hostwise still only
 looks: it never changes a setting, and it sends nothing over the internet.
 
+### Is the download safe?
+
+You should not have to take our word for it:
+
+- **Compare the fingerprint.** `sha256sum hostwise` (on a Mac: `shasum -a 256 hostwise`) must show the same
+  long number as the file `SHA256SUMS` on the
+  [release page](https://github.com/prabunatar/hostwise/releases/tag/v0.1.0-beta.1).
+- **Ask GitHub where it was made.** With the [GitHub CLI](https://cli.github.com),
+  `gh attestation verify hostwise --repo prabunatar/hostwise` proves that GitHub built it from this code.
+- **Build it yourself.** Install [Go](https://go.dev/dl/), download this repository, and run `go build` in
+  its folder.
+
+The files are not signed by Apple or Microsoft yet, so your computer may block one that you download with a
+browser. Please do not switch off that protection for Hostwise. Use the commands above, or build it yourself.
+
 ## No Lynis? Check your settings
 
 Hostwise also has nine checks of its own, for Windows, macOS and Linux. You do not need Lynis or `sudo`:
 
 ```bash
-go run . scan
+./hostwise scan
 ```
 
 ```text
@@ -96,7 +123,7 @@ does not detect viruses.
 
 ## Commands
 
-After `go build`, type `./hostwise` in the project folder (`.\hostwise` on Windows) instead of `hostwise`.
+Type `./hostwise` instead of `hostwise` (`.\hostwise` on Windows), in the folder where the file is.
 
 | Command | What it does |
 |---|---|
